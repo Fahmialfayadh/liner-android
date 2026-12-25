@@ -2,10 +2,15 @@ name: Build & Release Android APK
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
       - "[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
+
+concurrency:
+  group: release-android-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -62,12 +67,23 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" liner-android.apk \
-            --title "Liner Android $TAG" \
-            --notes "Android APK build for $TAG." \
-            --latest
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            gh release create "$TAG" liner-android.apk \
+              --title "Liner Android $TAG" \
+              --notes "Android APK build for $TAG." \
+              --latest || gh release upload "$TAG" liner-android.apk --clobber
+          else
+            if gh release view latest >/dev/null 2>&1; then
+              gh release upload latest liner-android.apk --clobber
+            else
+              gh release create latest liner-android.apk \
+                --title "Liner Android (Latest)" \
+                --notes "Latest Android APK build from main." \
+                --latest
+            fi
+          fi
