@@ -615,11 +615,21 @@ export class PlayerRuntime {
         : Math.abs(pitchSemitones) >= 0.05
           ? Math.pow(2, pitchSemitones / 12)
           : 1;
+      const eqEnabled = store.isEqEnabled ?? false;
+      const eqGains = store.eqGains ?? FLAT_EQ;
+      const reverbEnabled = store.isReverbEnabled ?? false;
+      const reverbLevel = store.reverbLevel ?? 0.35;
       try {
         this.audio.playbackRate = targetRate;
         this.audio.defaultPlaybackRate = targetRate;
         this.audio.preservesPitch = targetPreserves;
         this.audio.setNativePitch(pitchFactor);
+        this.audio.setNativeAudioEffects({
+          eqEnabled,
+          eqGains,
+          reverbEnabled,
+          reverbLevel,
+        });
       } catch {}
       return;
     }

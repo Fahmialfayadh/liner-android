@@ -1,155 +1,73 @@
-name: Build & Release
+name: Build & Release Android APK
 
 on:
   push:
     tags:
       - "v*"
       - "[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-linux:
-    name: Build Linux
+  build-android:
+    name: Build Android APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v4
         with:
           version: 10
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: "pnpm"
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build Linux packages (AppImage & deb)
-        run: pnpm run electron:build:linux
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VITE_API_URL: https://api.tryliner.fun
-          VITE_COVERS_PROXY_URL: https://covers.tryliner.fun
-
-      - name: Upload Linux Artifacts
-        uses: actions/upload-artifact@v7
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
         with:
-          name: linux-packages
-          path: |
-            release/*.AppImage
-            release/*.deb
-          if-no-files-found: error
+          distribution: temurin
+          java-version: 21
 
-  build-windows:
-    name: Build Windows
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: "pnpm"
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Windows installer (NSIS)
-        run: pnpm run electron:build:win
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VITE_API_URL: https://api.tryliner.fun
-          VITE_COVERS_PROXY_URL: https://covers.tryliner.fun
+      - name: Build Android web assets & sync Capacitor
+        run: pnpm android:sync
 
-      - name: Upload Windows Artifacts
-        uses: actions/upload-artifact@v7
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk liner-android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: windows-installer
-          path: |
-            release/*.exe
+          name: liner-android-apk
+          path: liner-android.apk
           if-no-files-found: error
 
-  build-macos:
-    name: Build macOS
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build macOS packages (DMG & ZIP)
-        run: pnpm run electron:build:mac
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-          VITE_API_URL: https://api.tryliner.fun
-          VITE_COVERS_PROXY_URL: https://covers.tryliner.fun
-
-      - name: Upload macOS Artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-packages
-          path: |
-            release/*.dmg
-            release/*.zip
-          if-no-files-found: error
-
-  publish-release:
-    name: Publish Release
-    needs: [build-linux, build-windows, build-macos]
-    runs-on: ubuntu-latest
-    environment: release
-    if: startsWith(github.ref, 'refs/tags/')
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-
-      - name: Write checksums
         run: |
-          cd artifacts
-          sha256sum */*.AppImage */*.deb */*.exe */*.dmg */*.zip 2>/dev/null | sed 's#  [^/]*/#  #' > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Publish to GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          files: |
-            artifacts/linux-packages/*.AppImage
-            artifacts/linux-packages/*.deb
-            artifacts/windows-installer/*.exe
-            artifacts/macos-packages/*.dmg
-            artifacts/macos-packages/*.zip
-            artifacts/SHA256SUMS.txt
-          fail_on_unmatched_files: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" liner-android.apk \
+            --title "Liner Android $TAG" \
+            --notes "Android APK build for $TAG." \
+            --latest

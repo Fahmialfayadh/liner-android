@@ -1,6 +1,7 @@
 package com.hkamori.liner.android.player
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -17,7 +18,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
@@ -60,6 +64,7 @@ object LinerPlaybackBridge {
 @OptIn(UnstableApi::class)
 class LinerMediaService : MediaSessionService() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioEffectsProcessor = LinerAudioEffectsProcessor()
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var currentTrackId: String = ""
@@ -101,7 +106,21 @@ class LinerMediaService : MediaSessionService() {
             .setConstantBitrateSeekingEnabled(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
-        val exo = ExoPlayer.Builder(this)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(audioEffectsProcessor))
+                    .build()
+            }
+        }
+
+        val exo = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -386,6 +405,15 @@ class LinerMediaService : MediaSessionService() {
             val p = pitch.coerceIn(0.25f, 4f)
             player?.playbackParameters = PlaybackParameters(s, p)
         }
+    }
+
+    fun setAudioEffects(
+        eqEnabled: Boolean,
+        eqGains: FloatArray,
+        reverbEnabled: Boolean,
+        reverbLevel: Float,
+    ) {
+        audioEffectsProcessor.updateParams(eqEnabled, eqGains, reverbEnabled, reverbLevel)
     }
 
     fun updateMetadata(title: String, artist: String, album: String, coverUrl: String?) {
