@@ -20,7 +20,7 @@ import {
   More1Fill,
   PlaylistLine,
 } from "@mingcute/react";
-import { LuShuffle } from "react-icons/lu";
+import { LuShuffle, LuDownload } from "react-icons/lu";
 import Button from "@/shared/ui/Button";
 import SongCardWithMenu from "@/features/player/ui/SongCardWithMenu";
 import CoverImage from "@/features/covers/ui/CoverImage";
@@ -44,7 +44,11 @@ import {
 } from "@/shared/ui";
 import type { Track } from "@/shared/types";
 import { useTranslation } from "@/languages";
-import { useModalStore } from "@/features/library";
+import {
+  CacheCollectionButton,
+  downloadCollectionToCache,
+  useModalStore,
+} from "@/features/library";
 import { openShare } from "@/features/share/store/shareStore";
 import { useExternalItems } from "@/features/library/hooks";
 import { useCollection } from "../hooks/useCollection";
@@ -431,6 +435,13 @@ function CollectionContent() {
                       >
                         <LuShuffle size={18} />
                       </Button>
+                      {data && data.tracks.length > 0 && (
+                        <CacheCollectionButton
+                          batchKey={`${entityType}:${decodedId || data.title}`}
+                          title={data.title}
+                          tracks={data.tracks}
+                        />
+                      )}
                     </>
                   }
                   trailingActions={
@@ -501,6 +512,21 @@ function CollectionContent() {
                               </Button>
                             }
                             items={[
+                              ...(data.tracks.length > 0
+                                ? [
+                                    {
+                                      id: "download-to-cache",
+                                      icon: <LuDownload size={15} />,
+                                      label: t("common.download_to_cache"),
+                                      onClick: () =>
+                                        void downloadCollectionToCache(
+                                          `${entityType}:${decodedId || data.title}`,
+                                          data.title,
+                                          data.tracks,
+                                        ),
+                                    },
+                                  ]
+                                : []),
                               ...(canSaveToLibrary
                                 ? [
                                     {

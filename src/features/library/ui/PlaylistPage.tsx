@@ -31,6 +31,10 @@ import {
 } from "@/shared/ui";
 import { useLikesCover } from "../hooks/useLikesCover";
 import { useSavedTracksStore } from "../saved";
+import {
+  CacheCollectionButton,
+  downloadCollectionToCache,
+} from "../cached";
 import { isSavedTrack } from "@/shared/media/saved";
 import { useAuthStore } from "@/features/auth";
 import { userDisplayName } from "@/entities/user";
@@ -53,6 +57,7 @@ import {
   LuLock,
   LuPlus,
   LuArrowUpRight,
+  LuDownload,
 } from "react-icons/lu";
 import Button from "@/shared/ui/Button";
 import DropdownMenu from "@/shared/ui/DropdownMenu";
@@ -888,6 +893,13 @@ function LibraryPlaylistContent() {
                       >
                         <LuShuffle size={18} />
                       </Button>
+                      {!isLikesMode && currentTracks.length > 0 && (
+                        <CacheCollectionButton
+                          batchKey={`playlist:${decodedId || viewData.title}`}
+                          title={viewData.title}
+                          tracks={currentTracks}
+                        />
+                      )}
                       {isVisitor && (
                         <Button
                           variant="secondary"
@@ -1029,6 +1041,21 @@ function LibraryPlaylistContent() {
                               label: t("common.share"),
                               onClick: handleShare,
                             },
+                            ...(currentTracks.length > 0
+                              ? [
+                                  {
+                                    id: "download-to-cache",
+                                    icon: <LuDownload size={15} />,
+                                    label: t("common.download_to_cache"),
+                                    onClick: () =>
+                                      void downloadCollectionToCache(
+                                        `playlist:${decodedId || viewData.title}`,
+                                        viewData.title,
+                                        currentTracks,
+                                      ),
+                                  },
+                                ]
+                              : []),
                             {
                               id: "delete",
                               icon: <LuTrash2 size={15} />,

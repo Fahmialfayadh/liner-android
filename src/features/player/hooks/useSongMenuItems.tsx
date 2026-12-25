@@ -8,6 +8,7 @@ import {
   LuTrash2,
   LuFolderPlus,
   LuEraser,
+  LuDownload,
   LuEyeOff,
   LuUserX,
 } from "react-icons/lu";
@@ -26,7 +27,13 @@ import { useTranslation } from "@/languages";
 import { showToast } from "@/shared/ui";
 import { openShare } from "@/features/share/store/shareStore";
 import { isLocalTrackId } from "@/shared/media/local";
+import { isSavedTrack } from "@/shared/media/saved";
 import { useIsTrackCached } from "@/features/library/cached/hooks/useIsTrackCached";
+import {
+  downloadTrackToCache,
+  isTrackEligibleForCache,
+  useIsTrackCaching,
+} from "@/features/library/cached/store/cacheDownloadStore";
 import { removeTrackFromCache } from "@/shared/utils/cacheManager";
 import { hasStoredLyrics } from "@/features/lyrics";
 import {
@@ -93,6 +100,7 @@ export function useSongMenuItems(ctx: SongMenuContext): DropdownMenuItem[] {
 
   const isTrack = searchType === "track" || !searchType;
   const audioCached = useIsTrackCached(isTrack ? id : undefined);
+  const trackCaching = useIsTrackCaching(isTrack ? id : undefined);
   const [lyricsStored, setLyricsStored] = useState(false);
   useEffect(() => {
     if (!id || !isTrack) {
@@ -195,6 +203,20 @@ export function useSongMenuItems(ctx: SongMenuContext): DropdownMenuItem[] {
     hideFromRecommendations,
     t,
   ]);
+
+  const handleDownloadToCache = useCallback(() => {
+    if (!id) return;
+    void downloadTrackToCache({
+      id,
+      title,
+      artists,
+      artistId,
+      artistList,
+      coverUrl,
+      durationMs: durationMs ?? 0,
+      playCount: 0,
+    });
+  }, [id, title, artists, artistId, artistList, coverUrl, durationMs]);
 
   const handleRemoveFromCache = useCallback(() => {
     if (!id) return;
@@ -504,18 +526,38 @@ export function useSongMenuItems(ctx: SongMenuContext): DropdownMenuItem[] {
 
   const items = buildMenu();
   if (!isLocalTrackId(id)) {
-    if (!cached) return items;
-    const removeFromCacheItem: DropdownMenuItem = {
-      id: "remove-from-cache",
-      label: t("common.remove_from_cache"),
-      icon: <LuEraser size={15} />,
-      onClick: handleRemoveFromCache,
-    };
+    const cacheItems: DropdownMenuItem[] = [];
+    if (
+      isTrack &&
+      id &&
+      !audioCached &&
+      !isSavedTrack(id) &&
+      isTrackEligibleForCache({ id, durationMs: durationMs ?? 0 })
+    ) {
+      cacheItems.push({
+        id: "download-to-cache",
+        label: trackCaching
+          ? t("common.downloading_to_cache")
+          : t("common.download_to_cache"),
+        icon: <LuDownload size={15} />,
+        disabled: trackCaching,
+        onClick: handleDownloadToCache,
+      });
+    }
+    if (cached) {
+      cacheItems.push({
+        id: "remove-from-cache",
+        label: t("common.remove_from_cache"),
+        icon: <LuEraser size={15} />,
+        onClick: handleRemoveFromCache,
+      });
+    }
+    if (cacheItems.length === 0) return items;
     const firstDanger = items.findIndex((item) => item.danger);
-    if (firstDanger === -1) return [...items, removeFromCacheItem];
+    if (firstDanger === -1) return [...items, ...cacheItems];
     return [
       ...items.slice(0, firstDanger),
-      removeFromCacheItem,
+      ...cacheItems,
       ...items.slice(firstDanger),
     ];
   }

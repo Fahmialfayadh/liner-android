@@ -31,5 +31,15 @@ export * from "./store/importStore";
 export * from "./store/sidebarPrefsStore";
 
 export { LocalTracksPage, LocalFilesCard, LocalDropZone } from "./local";
-export { CachedTracksPage, CachedSongsCard } from "./cached";
+export {
+  CachedTracksPage,
+  CachedSongsCard,
+  CacheCollectionButton,
+  downloadCollectionToCache,
+  downloadTrackToCache,
+  cancelCollectionCache,
+  useCacheBatch,
+  useCollectionCacheStatus,
+  useIsTrackCaching,
+} from "./cached";
 export { SavedLikesPage } from "./saved";
