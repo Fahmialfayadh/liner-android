@@ -5,3 +5,4 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - "@kawarp/core@1.2.1"
   - "@kawarp/react@1.2.1"
+storeDir: /mnt/p7/.toolchain/pnpm-store
