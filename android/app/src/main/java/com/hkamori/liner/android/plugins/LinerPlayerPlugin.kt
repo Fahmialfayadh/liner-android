@@ -3,6 +3,7 @@ package com.hkamori.liner.android.plugins
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -14,6 +15,15 @@ import kotlin.math.roundToLong
 
 @CapacitorPlugin(name = "LinerPlayer")
 class LinerPlayerPlugin : Plugin() {
+    private data class LoadedTrack(
+        val url: String,
+        val trackId: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val coverUrl: String?,
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var pendingVolume: Float = 1f
@@ -23,11 +33,18 @@ class LinerPlayerPlugin : Plugin() {
     @Volatile private var pendingEqGains: FloatArray = FloatArray(10)
     @Volatile private var pendingReverbEnabled: Boolean = false
     @Volatile private var pendingReverbLevel: Float = 0.35f
+    @Volatile private var lastLoadedTrack: LoadedTrack? = null
+    @Volatile private var lastPositionMs: Long = 0L
     @Volatile private var hasLoadedOnce: Boolean = false
 
     override fun load() {
         super.load()
         LinerPlaybackBridge.onPlayerEvent = { ev ->
+            ev.currentTimeSec?.let { sec ->
+                if (!sec.isNaN() && sec >= 0.0) {
+                    lastPositionMs = (sec * 1000.0).roundToLong()
+                }
+            }
             val obj = JSObject().put("type", ev.type)
             ev.currentTimeSec?.let { obj.put("currentTimeSec", it) }
             ev.durationSec?.let { obj.put("durationSec", it) }
@@ -61,6 +78,12 @@ class LinerPlayerPlugin : Plugin() {
         val intent = Intent(ctx, LinerMediaService::class.java)
         try {
             ctx.startService(intent)
+        } catch (_: IllegalStateException) {
+            try {
+                ContextCompat.startForegroundService(ctx, intent)
+            } catch (_: Throwable) {
+                return
+            }
         } catch (_: Throwable) {
             return
         }
@@ -71,6 +94,12 @@ class LinerPlayerPlugin : Plugin() {
                 if (svc != null) {
                     svc.setVolume(pendingVolume)
                     svc.setPlaybackParameters(pendingSpeed, pendingPitch)
+                    svc.setAudioEffects(
+                        pendingEqEnabled,
+                        pendingEqGains,
+                        pendingReverbEnabled,
+                        pendingReverbLevel,
+                    )
                     action(svc)
                 } else if (attempts++ < 40) {
                     mainHandler.postDelayed(this, 50L)
@@ -95,6 +124,8 @@ class LinerPlayerPlugin : Plugin() {
 
         if (url.isNotBlank()) {
             hasLoadedOnce = true
+            lastLoadedTrack = LoadedTrack(url, trackId, title, artist, album, coverUrl)
+            lastPositionMs = startMs
             withStartedService { svc ->
                 svc.setVolume(pendingVolume)
                 svc.setPlaybackParameters(pendingSpeed, pendingPitch)
@@ -113,7 +144,23 @@ class LinerPlayerPlugin : Plugin() {
     @PluginMethod
     fun play(call: PluginCall) {
         if (hasLoadedOnce) {
-            withStartedService { it.play() }
+            val track = lastLoadedTrack
+            val resumePos = lastPositionMs
+            withStartedService { svc ->
+                if (track != null) {
+                    svc.playOrReload(
+                        track.url,
+                        track.trackId,
+                        track.title,
+                        track.artist,
+                        track.album,
+                        track.coverUrl,
+                        resumePos,
+                    )
+                } else {
+                    svc.play()
+                }
+            }
         }
         call.resolve()
     }
@@ -126,6 +173,8 @@ class LinerPlayerPlugin : Plugin() {
 
     @PluginMethod
     fun stop(call: PluginCall) {
+        lastLoadedTrack = null
+        lastPositionMs = 0L
         LinerPlaybackBridge.serviceInstance?.stopPlayback()
         call.resolve()
     }
@@ -134,6 +183,7 @@ class LinerPlayerPlugin : Plugin() {
     fun seekTo(call: PluginCall) {
         val raw = call.data.optDouble("positionMs", 0.0)
         val posMs = if (raw.isNaN() || raw < 0.0) 0L else raw.roundToLong()
+        lastPositionMs = posMs
         LinerPlaybackBridge.serviceInstance?.seekTo(posMs)
         call.resolve()
     }

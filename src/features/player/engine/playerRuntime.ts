@@ -1266,8 +1266,12 @@ export class PlayerRuntime {
       return;
     }
 
-    if (this.audio.paused) {
-      this.audio.volume = 0;
+    if (this.audio.paused || isNativeAudioElement(this.audio)) {
+      if (isNativeAudioElement(this.audio)) {
+        this.audio.volume = targetVolume;
+      } else {
+        this.audio.volume = 0;
+      }
       const playPromise = this.audio.play();
       this.activePlayPromise = playPromise;
       playPromise

@@ -239,6 +239,32 @@ class LinerMediaService : MediaSessionService() {
 
             override fun hasNextMediaItem(): Boolean = true
             override fun hasPreviousMediaItem(): Boolean = true
+
+            override fun getAvailableCommands(): Player.Commands {
+                return super.getAvailableCommands().buildUpon()
+                    .addAll(
+                        Player.COMMAND_PLAY_PAUSE,
+                        Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    )
+                    .build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                return when (command) {
+                    Player.COMMAND_PLAY_PAUSE,
+                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    -> true
+                    else -> super.isCommandAvailable(command)
+                }
+            }
         }
 
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
@@ -251,9 +277,11 @@ class LinerMediaService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        mediaSession = MediaSession.Builder(this, forwardingPlayer)
+        val session = MediaSession.Builder(this, forwardingPlayer)
             .setSessionActivity(pendingIntent)
             .build()
+        mediaSession = session
+        addSession(session)
 
         player = exo
         LinerPlaybackBridge.serviceInstance = this
@@ -264,10 +292,23 @@ class LinerMediaService : MediaSessionService() {
         return mediaSession
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = player
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0 || p.playbackState == Player.STATE_ENDED) {
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacks(progressTicker)
+        player?.let { p ->
+            if (p.playWhenReady) {
+                emitState("pause", p)
+            }
+        }
         LinerPlaybackBridge.serviceInstance = null
         mediaSession?.run {
+            removeSession(this)
             player.release()
             release()
         }
@@ -325,6 +366,39 @@ class LinerMediaService : MediaSessionService() {
         )
     }
 
+    private fun loadTrackInternal(
+        exo: ExoPlayer,
+        url: String,
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        coverUrl: String?,
+        startPositionMs: Long,
+        autoplay: Boolean,
+    ) {
+        currentTrackId = trackId
+        lastTitle = title
+        lastArtist = artist
+        lastAlbum = album
+        lastCoverUrl = coverUrl
+
+        val uri = resolveUri(url)
+        val meta = buildMetadata(title, artist, album, coverUrl)
+        val item = MediaItem.Builder()
+            .setMediaId(trackId)
+            .setUri(uri)
+            .setMediaMetadata(meta)
+            .build()
+
+        exo.setMediaItem(item, startPositionMs.coerceAtLeast(0L))
+        exo.prepare()
+        exo.playWhenReady = autoplay
+        if (autoplay) {
+            mediaSession?.let { onUpdateNotification(it, true) }
+        }
+    }
+
     fun loadTrack(
         url: String,
         trackId: String,
@@ -337,31 +411,58 @@ class LinerMediaService : MediaSessionService() {
     ) {
         mainHandler.post {
             val exo = player ?: return@post
-            currentTrackId = trackId
-            lastTitle = title
-            lastArtist = artist
-            lastAlbum = album
-            lastCoverUrl = coverUrl
+            loadTrackInternal(exo, url, trackId, title, artist, album, coverUrl, startPositionMs, autoplay)
+        }
+    }
 
-            val uri = resolveUri(url)
-            val meta = buildMetadata(title, artist, album, coverUrl)
-            val item = MediaItem.Builder()
-                .setMediaId(trackId)
-                .setUri(uri)
-                .setMediaMetadata(meta)
-                .build()
-
-            exo.setMediaItem(item, startPositionMs.coerceAtLeast(0L))
-            exo.prepare()
-            exo.playWhenReady = autoplay
+    fun playOrReload(
+        fallbackUrl: String?,
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        coverUrl: String?,
+        fallbackPositionMs: Long,
+    ) {
+        mainHandler.post {
+            val exo = player ?: return@post
+            if (exo.mediaItemCount == 0 && !fallbackUrl.isNullOrBlank()) {
+                loadTrackInternal(
+                    exo,
+                    fallbackUrl,
+                    trackId,
+                    title,
+                    artist,
+                    album,
+                    coverUrl,
+                    fallbackPositionMs,
+                    autoplay = true,
+                )
+                return@post
+            }
+            if (exo.playbackState == Player.STATE_IDLE && exo.currentMediaItem != null) {
+                exo.prepare()
+            } else if (exo.playbackState == Player.STATE_ENDED && exo.currentMediaItem != null) {
+                exo.seekTo(0L)
+            }
+            exo.playWhenReady = true
+            exo.play()
+            mediaSession?.let { onUpdateNotification(it, true) }
+            emitState("play", exo)
         }
     }
 
     fun play() {
         mainHandler.post {
             player?.let {
+                if (it.playbackState == Player.STATE_IDLE && it.currentMediaItem != null) {
+                    it.prepare()
+                } else if (it.playbackState == Player.STATE_ENDED && it.currentMediaItem != null) {
+                    it.seekTo(0L)
+                }
                 it.playWhenReady = true
                 it.play()
+                mediaSession?.let { session -> onUpdateNotification(session, true) }
                 emitState("play", it)
             }
         }
