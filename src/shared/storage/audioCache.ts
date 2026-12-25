@@ -1,7 +1,14 @@
 import { linerDb } from "./linerDb";
+import { isAndroidApp } from "@/shared/platform/runtime";
+import {
+  deleteAudioCacheFileOnAndroid,
+  saveAudioCacheBytesToAndroid,
+} from "@/shared/platform/androidElectronAdapter";
+import { LinerStorage } from "@/shared/platform/androidPlugins";
 
 export const AUDIO_CACHE_LIMIT_STORAGE_KEY = "liner_audio_cache_limit_bytes";
 export const DEFAULT_AUDIO_CACHE_LIMIT_BYTES = 3 * 1024 * 1024 * 1024;
+export const ANDROID_DEFAULT_AUDIO_CACHE_LIMIT_BYTES = 512 * 1024 * 1024;
 export const MIN_AUDIO_CACHE_LIMIT_BYTES = 250 * 1024 * 1024;
 
 class AudioCache {
@@ -20,6 +27,9 @@ class AudioCache {
   invalidate(): void {
     this.generation += 1;
     this.revokeAll();
+    if (isAndroidApp()) {
+      void LinerStorage.clearAudioCache().catch(() => undefined);
+    }
     this.cachedIdsEpoch += 1;
     this.cachedIds.clear();
     this.cachedIdsState = "ready";
@@ -65,13 +75,16 @@ class AudioCache {
   }
 
   getLimitBytes(): number {
+    const defaultLimit = isAndroidApp()
+      ? ANDROID_DEFAULT_AUDIO_CACHE_LIMIT_BYTES
+      : DEFAULT_AUDIO_CACHE_LIMIT_BYTES;
     if (typeof window === "undefined" || !window.localStorage) {
-      return DEFAULT_AUDIO_CACHE_LIMIT_BYTES;
+      return defaultLimit;
     }
     const val = localStorage.getItem(AUDIO_CACHE_LIMIT_STORAGE_KEY);
-    if (!val) return DEFAULT_AUDIO_CACHE_LIMIT_BYTES;
+    if (!val) return defaultLimit;
     const num = parseInt(val, 10);
-    if (isNaN(num)) return DEFAULT_AUDIO_CACHE_LIMIT_BYTES;
+    if (isNaN(num)) return defaultLimit;
     if (num === 0) return 0;
     return Math.max(MIN_AUDIO_CACHE_LIMIT_BYTES, num);
   }
@@ -93,6 +106,7 @@ class AudioCache {
       customLimit !== undefined ? customLimit : this.getLimitBytes();
     if (limit <= 0) return 0;
 
+    // Check totalBytes using IndexedDB index
     const totalBytes = await linerDb.getTotalAudioBytes();
     if (totalBytes <= limit) return 0;
 
@@ -112,6 +126,14 @@ class AudioCache {
   }
 
   async getAudioSrc(trackId: string): Promise<string | null> {
+    if (isAndroidApp()) {
+      const check = await LinerStorage.hasAudioCache({ trackId }).catch(
+        () => ({ exists: false, byteSize: 0, key: "" }),
+      );
+      if (!check.exists || !check.key) return null;
+      void linerDb.touchAudio(trackId);
+      return `liner-local://cache-audio/${check.key}`;
+    }
     if (this.activeUrls.has(trackId)) {
       void linerDb.touchAudio(trackId);
       return this.activeUrls.get(trackId)!;
@@ -139,6 +161,26 @@ class AudioCache {
   ): Promise<boolean> {
     if (generation !== undefined && generation !== this.generation)
       return false;
+    if (isAndroidApp()) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const saved = await saveAudioCacheBytesToAndroid(
+        trackId,
+        bytes,
+        mimeType,
+      );
+      if (!saved.ok) return false;
+      // Store only lightweight metadata + byteSize in IndexedDB (audio bytes live on disk for ExoPlayer)
+      await linerDb.putAudio(
+        trackId,
+        new Blob([], { type: mimeType }),
+        mimeType,
+        undefined,
+        saved.byteSize,
+      );
+      this.markCached(trackId, true);
+      await this.enforceCacheLimit();
+      return true;
+    }
     await linerDb.putAudio(trackId, blob, mimeType);
     this.markCached(trackId, true);
     await this.enforceCacheLimit();
@@ -165,6 +207,9 @@ class AudioCache {
 
   async deleteAudio(trackId: string): Promise<void> {
     this.revokeTrackUrl(trackId);
+    if (isAndroidApp()) {
+      await deleteAudioCacheFileOnAndroid(trackId);
+    }
     await linerDb.deleteAudio(trackId);
     this.markCached(trackId, false);
   }

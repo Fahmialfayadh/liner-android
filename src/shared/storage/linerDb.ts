@@ -335,6 +335,7 @@ class LinerDb {
     blob: Blob,
     mimeType: string,
     lastPlayedAt?: number,
+    byteSizeOverride?: number,
   ): Promise<void> {
     const existing = this.memAudio.get(trackId);
     const now = Date.now();
@@ -342,7 +343,7 @@ class LinerDb {
       trackId,
       blob,
       mimeType,
-      byteSize: blob.size,
+      byteSize: byteSizeOverride ?? blob.size,
       savedAt: existing?.savedAt ?? now,
       lastPlayedAt: lastPlayedAt ?? now,
     };

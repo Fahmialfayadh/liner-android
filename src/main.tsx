@@ -3,10 +3,13 @@ import ReactDOM from "react-dom/client";
 import { initGlobalErrorHandlers } from "@/shared/utils/globalErrorHandlers";
 import { hydrateScreenCache } from "@/shared/cache/screenCache";
 import { applyStoredTheme } from "@/shared/utils/storedTheme";
+import { installAndroidElectronAdapter } from "@/shared/platform/androidElectronAdapter";
+import { isAndroidApp } from "@/shared/platform/runtime";
 
+installAndroidElectronAdapter();
 initGlobalErrorHandlers();
 
-const isOverlay = window.location.hash.startsWith("#/overlay");
+const isOverlay = !isAndroidApp() && window.location.hash.startsWith("#/overlay");
 
 if (!isOverlay) applyStoredTheme();
 
