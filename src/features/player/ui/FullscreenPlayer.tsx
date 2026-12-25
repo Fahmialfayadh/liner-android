@@ -10,8 +10,10 @@ import { useLyricsStore, LyricsNotchControls } from "@/features/lyrics";
 import { AnimatePresence, motion } from "framer-motion";
 import { PlayerUiElements } from "./PlayerUiElements";
 import { SpeedPitchPicker } from "./SpeedPitchPicker";
+import { EqualizerPicker } from "./EqualizerPicker";
+import { isEqActive, FLAT_EQ } from "../engine/equalizer";
 import { DownLine, CloseLine } from "@mingcute/react";
-import { PlaybackSpeed } from "@solar-icons/react";
+import { PlaybackSpeed, Tuning2 } from "@solar-icons/react";
 import { preloadCoverArt, useCoverSrc } from "@/features/covers";
 import KawarpWrapper from "./KawarpWrapper";
 import { CanvasLyricsView } from "./CanvasLyricsView";
@@ -41,10 +43,17 @@ export function FullscreenPlayer({
   const isMobile = useIsMobileShell();
   const [mobileTab, setMobileTab] = useState<"player" | "lyrics">("player");
   const [mobileSpeedOpen, setMobileSpeedOpen] = useState(false);
+  const [mobileEqOpen, setMobileEqOpen] = useState(false);
   const playbackRate = usePlayerStore((s) => s.playbackRate) ?? 1;
   const pitchSemitones = usePlayerStore((s) => s.pitchSemitones) ?? 0;
+  const isReverbEnabled = usePlayerStore((s) => s.isReverbEnabled) ?? false;
+  const isEqEnabled = usePlayerStore((s) => s.isEqEnabled) ?? false;
+  const eqGains = usePlayerStore((s) => s.eqGains) ?? FLAT_EQ;
   const speedPitchActive =
-    Math.abs(playbackRate - 1) > 0.001 || Math.abs(pitchSemitones) > 0.001;
+    Math.abs(playbackRate - 1) > 0.001 ||
+    Math.abs(pitchSemitones) > 0.001 ||
+    isReverbEnabled;
+  const eqActive = isEqActive(isEqEnabled, eqGains);
 
   useEffect(() => {
     if (!currentTrack) {
@@ -183,27 +192,48 @@ export function FullscreenPlayer({
                 </button>
               </div>
             )}
-            <button
-              type="button"
-              onClick={() => setMobileSpeedOpen((v) => !v)}
-              aria-label={t("player.speed_pitch")}
-              className={cn(
-                "relative flex h-10 items-center justify-center gap-1 rounded-full border-0 px-2.5 cursor-pointer transition-colors",
-                mobileSpeedOpen || speedPitchActive
-                  ? "bg-white text-black"
-                  : "bg-white/10 text-white",
-              )}
-            >
-              <PlaybackSpeed
-                size={19}
-                weight={speedPitchActive ? "Bold" : "Outline"}
-              />
-              {Math.abs(playbackRate - 1) > 0.001 && (
-                <span className="text-[11px] font-semibold leading-none">
-                  {playbackRate.toFixed(2).replace(/\.?0+$/, "")}x
-                </span>
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSpeedOpen(false);
+                  setMobileEqOpen((v) => !v);
+                }}
+                aria-label={t("player.equalizer")}
+                className={cn(
+                  "relative flex h-10 w-10 items-center justify-center rounded-full border-0 cursor-pointer transition-colors",
+                  mobileEqOpen || eqActive
+                    ? "bg-white text-black"
+                    : "bg-white/10 text-white",
+                )}
+              >
+                <Tuning2 size={19} weight={eqActive ? "Bold" : "Outline"} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileEqOpen(false);
+                  setMobileSpeedOpen((v) => !v);
+                }}
+                aria-label={t("player.speed_pitch")}
+                className={cn(
+                  "relative flex h-10 items-center justify-center gap-1 rounded-full border-0 px-2.5 cursor-pointer transition-colors",
+                  mobileSpeedOpen || speedPitchActive
+                    ? "bg-white text-black"
+                    : "bg-white/10 text-white",
+                )}
+              >
+                <PlaybackSpeed
+                  size={19}
+                  weight={speedPitchActive ? "Bold" : "Outline"}
+                />
+                {Math.abs(playbackRate - 1) > 0.001 && (
+                  <span className="text-[11px] font-semibold leading-none">
+                    {playbackRate.toFixed(2).replace(/\.?0+$/, "")}x
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
           {mobileTab === "lyrics" && hasLyrics ? (
             <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -253,6 +283,49 @@ export function FullscreenPlayer({
                     </button>
                   </div>
                   <SpeedPitchPicker onClose={() => setMobileSpeedOpen(false)} />
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence>
+            {mobileEqOpen && (
+              <>
+                <motion.div
+                  key="mobile-eq-backdrop"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16 }}
+                  className="absolute inset-0 z-30 bg-black/55"
+                  onClick={() => setMobileEqOpen(false)}
+                />
+                <motion.div
+                  key="mobile-eq-sheet"
+                  data-theme="dark"
+                  initial={{ y: "100%", opacity: 0.6 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  exit={{ y: "100%", opacity: 0.6 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="dark absolute inset-x-3 bottom-3 z-40 max-h-[82vh] overflow-y-auto rounded-[16px] border border-white/12 bg-[#16161a] p-4 shadow-lg"
+                  style={{
+                    marginBottom: "env(safe-area-inset-bottom)",
+                  }}
+                >
+                  <div className="mb-3 flex items-center justify-between">
+                    <span className="text-[14px] font-semibold text-white">
+                      {t("player.equalizer")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMobileEqOpen(false)}
+                      aria-label={t("common.close")}
+                      className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-white/10 text-white/80 cursor-pointer"
+                    >
+                      <CloseLine size={16} />
+                    </button>
+                  </div>
+                  <EqualizerPicker />
                 </motion.div>
               </>
             )}

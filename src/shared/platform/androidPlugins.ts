@@ -50,6 +50,12 @@ export interface LinerPlayerPlugin {
     speed: number;
     pitch: number;
   }): Promise<void>;
+  setAudioEffects(options: {
+    eqEnabled: boolean;
+    eqGains: number[];
+    reverbEnabled: boolean;
+    reverbLevel: number;
+  }): Promise<void>;
   updateMetadata(options: {
     title: string;
     artist: string;

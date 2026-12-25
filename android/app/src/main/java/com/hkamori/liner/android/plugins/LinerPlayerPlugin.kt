@@ -19,6 +19,10 @@ class LinerPlayerPlugin : Plugin() {
     @Volatile private var pendingVolume: Float = 1f
     @Volatile private var pendingSpeed: Float = 1f
     @Volatile private var pendingPitch: Float = 1f
+    @Volatile private var pendingEqEnabled: Boolean = false
+    @Volatile private var pendingEqGains: FloatArray = FloatArray(10)
+    @Volatile private var pendingReverbEnabled: Boolean = false
+    @Volatile private var pendingReverbLevel: Float = 0.35f
     @Volatile private var hasLoadedOnce: Boolean = false
 
     override fun load() {
@@ -94,6 +98,12 @@ class LinerPlayerPlugin : Plugin() {
             withStartedService { svc ->
                 svc.setVolume(pendingVolume)
                 svc.setPlaybackParameters(pendingSpeed, pendingPitch)
+                svc.setAudioEffects(
+                    pendingEqEnabled,
+                    pendingEqGains,
+                    pendingReverbEnabled,
+                    pendingReverbLevel,
+                )
                 svc.loadTrack(url, trackId, title, artist, album, coverUrl, startMs, autoplay)
             }
         }
@@ -143,6 +153,32 @@ class LinerPlayerPlugin : Plugin() {
         pendingSpeed = speed
         pendingPitch = pitch
         LinerPlaybackBridge.serviceInstance?.setPlaybackParameters(speed, pitch)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun setAudioEffects(call: PluginCall) {
+        val eqEnabled = call.getBoolean("eqEnabled") ?: false
+        val reverbEnabled = call.getBoolean("reverbEnabled") ?: false
+        val reverbLevel = (call.getDouble("reverbLevel")?.toFloat() ?: 0.35f).coerceIn(0f, 1f)
+        val rawGains = call.getArray("eqGains")
+        val gains = FloatArray(10)
+        if (rawGains != null) {
+            for (i in 0 until minOf(10, rawGains.length())) {
+                val v = rawGains.optDouble(i, 0.0)
+                gains[i] = if (v.isNaN()) 0f else v.toFloat().coerceIn(-12f, 12f)
+            }
+        }
+        pendingEqEnabled = eqEnabled
+        pendingEqGains = gains
+        pendingReverbEnabled = reverbEnabled
+        pendingReverbLevel = reverbLevel
+        LinerPlaybackBridge.serviceInstance?.setAudioEffects(
+            eqEnabled,
+            gains,
+            reverbEnabled,
+            reverbLevel,
+        )
         call.resolve()
     }
 

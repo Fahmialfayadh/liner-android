@@ -179,6 +179,15 @@ export class NativeAudioElement extends EventTarget {
     }).catch(() => undefined);
   }
 
+  public setNativeAudioEffects(options: {
+    eqEnabled: boolean;
+    eqGains: number[];
+    reverbEnabled: boolean;
+    reverbLevel: number;
+  }): void {
+    void LinerPlayer.setAudioEffects(options).catch(() => undefined);
+  }
+
   get src(): string {
     return this._src;
   }
