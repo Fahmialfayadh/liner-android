@@ -21,6 +21,7 @@ import { useScrollFade } from "@/shared/hooks";
 import { useTranslation, getTranslationsForAllLocales } from "@/languages";
 import { useModalStore } from "@/features/library";
 import { useAuthStore } from "@/features/auth";
+import { isAndroidApp, useIsMobileShell } from "@/shared/platform/runtime";
 import {
   AccountTab,
   PlaybackTab,
@@ -59,6 +60,8 @@ const TAB_ICONS: Record<TabId, React.ComponentType<SettingsNavIconProps>> = {
 
 type TabGroupKey =
   "account" | "player" | "interface" | "integrations" | "application";
+
+const DESKTOP_ONLY_TABS = new Set<TabId>(["Shortcuts", "Overlay", "Discord"]);
 
 const TAB_GROUPS: { labelKey: TabGroupKey; ids: TabId[] }[] = [
   { labelKey: "account", ids: ["Account"] },
@@ -439,32 +442,74 @@ export default function SettingsModal() {
     }
   }, [searchQuery, matchingTabIds, activeTab]);
 
+  const isAndroid = isAndroidApp();
+  const isMobile = useIsMobileShell();
+
   const {
     attach: attachContentFade,
     onScroll: onContentScroll,
     style: contentFadeStyle,
   } = useScrollFade<HTMLDivElement>();
 
+  const visibleGroups = useMemo(() => {
+    if (!isAndroid) return filteredGroups;
+    return filteredGroups
+      .map((group) => ({
+        ...group,
+        ids: group.ids.filter((id) => !DESKTOP_ONLY_TABS.has(id)),
+      }))
+      .filter((group) => group.ids.length > 0);
+  }, [filteredGroups, isAndroid]);
+
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => (!next ? handleClose() : undefined)}
       maxWidth={940}
-      className="p-0 h-[720px] !max-h-[90vh] !flex-row overflow-hidden !bg-bg-canvas !backdrop-blur-none !backdrop-saturate-100"
+      className={
+        isMobile
+          ? "p-0 h-[92dvh] !max-h-[92dvh] !w-[100vw] !max-w-[100vw] !flex-col overflow-hidden !bg-bg-canvas !backdrop-blur-none !backdrop-saturate-100 !rounded-b-none"
+          : "p-0 h-[720px] !max-h-[90vh] !flex-row overflow-hidden !bg-bg-canvas !backdrop-blur-none !backdrop-saturate-100"
+      }
     >
-      <SettingsSidebar
-        groups={filteredGroups}
-        activeTab={activeTab}
-        onSelect={selectTab}
-        labels={tabLabels}
-        icons={TAB_ICONS}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        onClose={handleClose}
-      />
+      {isMobile ? (
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 pt-3 pb-1">
+          {visibleGroups.flatMap((group) => group.ids).map((id) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => selectTab(id)}
+              className={`shrink-0 rounded-full border-0 px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                id === activeTab
+                  ? "bg-text-primary text-bg-surface"
+                  : "bg-fill text-text-secondary"
+              }`}
+            >
+              {tabLabels[id]}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <SettingsSidebar
+          groups={visibleGroups}
+          activeTab={activeTab}
+          onSelect={selectTab}
+          labels={tabLabels}
+          icons={TAB_ICONS}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onClose={handleClose}
+        />
+      )}
 
       {/* the sidebar sits on the black canvas, the page in its own card beside it */}
-      <div className="relative my-[8px] mr-[8px] flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] rounded-l-[8px] bg-bg-surface dark:bg-bg-elevated">
+      <div
+        className={
+          isMobile
+            ? "relative mx-2 my-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] bg-bg-surface dark:bg-bg-elevated"
+            : "relative my-[8px] mr-[8px] flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] rounded-l-[8px] bg-bg-surface dark:bg-bg-elevated"
+        }
+      >
         <DialogHeader
           className="shrink-0 px-[20px] pt-[20px] pb-[16px]"
           title={tabLabels[activeTab]}

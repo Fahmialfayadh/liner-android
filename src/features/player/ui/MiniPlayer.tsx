@@ -41,6 +41,7 @@ import DropdownMenu from "@/shared/ui/DropdownMenu";
 import { ExplicitBadge, ScrollableText } from "@/shared/ui";
 import { useSongMenuItems } from "../hooks/useSongMenuItems";
 import { CrossfadeCover, TEXT_SWAP } from "./CrossfadeCover";
+import { useIsMobileShell } from "@/shared/platform/runtime";
 
 export interface MiniPlayerProps {
   onQueueOpenChange?: (open: boolean) => void;
@@ -353,6 +354,7 @@ function MiniPlayer({
   const miniPlayerStyle = usePlayerStore((state) => state.miniPlayerStyle);
   const usesRoundedStyle = !embedded && miniPlayerStyle === "rounded";
   const hasPageBackdrop = useHasPageBackdrop();
+  const isMobile = useIsMobileShell();
 
   const coverUrl = player.currentTrack?.coverUrl || "";
 
@@ -519,6 +521,76 @@ function MiniPlayer({
       document.removeEventListener("keydown", onDocumentKeyDown, true);
     };
   }, [eqOpen, speedOpen]);
+
+  if (isMobile) {
+    const progressPct =
+      durationMs > 0 ? Math.min(100, (player.positionMs / durationMs) * 100) : 0;
+    return (
+      <div
+        ref={miniPlayerRootRef}
+        className="relative flex h-[58px] w-full items-center gap-2.5 overflow-hidden rounded-[12px] bg-bg-surface dark:bg-bg-elevated px-2.5 select-none"
+        onClick={onFullscreenOpen}
+        role="button"
+        tabIndex={0}
+        aria-label={t("player.open_player")}
+      >
+        <div className="relative h-[42px] w-[42px] shrink-0 overflow-hidden rounded-[7px]">
+          <CrossfadeCover url={coverUrl} />
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-[14px] font-medium text-text-primary leading-tight">
+            {trackTitle}
+          </span>
+          <span className="truncate text-[12px] text-text-secondary leading-tight">
+            {trackArtists}
+          </span>
+        </div>
+        <div
+          className="flex shrink-0 items-center gap-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label={isPlaying ? "Pause" : "Play"}
+            className="flex h-10 w-10 items-center justify-center rounded-full border-0 bg-transparent text-text-primary cursor-pointer"
+            onClick={() => {
+              void playerEngine.togglePlayPause();
+            }}
+          >
+            {isLoading ? (
+              <span className="h-[18px] w-[18px] rounded-full border-[2px] border-current border-t-transparent animate-spin" />
+            ) : (
+              <PlayerMorphIcon
+                icon={isPlaying ? ICON_PAUSE : ICON_PLAY}
+                size={20}
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label={t("player.next") || "Next"}
+            className="flex h-9 w-9 items-center justify-center rounded-full border-0 bg-transparent text-text-primary cursor-pointer"
+            onClick={() => {
+              void playerEngine.skipNext();
+            }}
+          >
+            <SkipNext size={20} weight="Bold" />
+          </button>
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] overflow-hidden rounded-full bg-fill"
+        >
+          <div
+            className={`h-full transition-[width] duration-150 ${
+              isLight ? "bg-accent-brand-text" : "bg-accent-brand"
+            }`}
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

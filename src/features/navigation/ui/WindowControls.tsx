@@ -84,7 +84,7 @@ export default function WindowControls({
     useWindowAnimationStore.getState().triggerClose();
   };
 
-  if (usesNativeControls) return null;
+  if (usesNativeControls || window.linerElectron?.platform === "android") return null;
 
   const onDarkGlass = isFullscreen || !bare;
 

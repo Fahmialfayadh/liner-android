@@ -27,6 +27,9 @@ import {
 } from "@mingcute/react";
 import Header from "./Header";
 import Sidebar from "./Sidebar";
+import MobileBottomNav from "./MobileBottomNav";
+import { isAndroidApp, useIsMobileShell } from "@/shared/platform/runtime";
+import { LinerSystem } from "@/shared/platform/androidPlugins";
 import { cn } from "@/shared/lib";
 import { requestOpenProfile } from "@/shared/utils/openProfile";
 import WindowControlsNotch from "./WindowControlsNotch";
@@ -220,6 +223,8 @@ export default function AppFrame({ children }: AppFrameProps) {
   const navigate = useNavigate();
   const { t } = useTranslation();
   const { isEdgeToEdge } = useWindowState();
+  const isMobile = useIsMobileShell();
+  const isAndroid = isAndroidApp();
 
   const searchOpen = useModalStore((state) => state.searchOpen);
   const openSearch = useModalStore((state) => state.openSearch);
@@ -364,6 +369,50 @@ export default function AppFrame({ children }: AppFrameProps) {
   }
   const isRightDrawerOpen =
     queuePopupOpen && !searchOpen && !isFullscreenPlayer;
+
+  const settingsOpen = useModalStore((state) => state.settingsOpen);
+  const closeSettings = useModalStore((state) => state.closeSettings);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    const handle = LinerSystem.addListener("backButton", () => {
+      if (fullscreenPlayerOpen) {
+        setFullscreenPlayerOpen(false);
+        return;
+      }
+      if (searchOpen) {
+        closeSearch();
+        return;
+      }
+      if (settingsOpen) {
+        closeSettings();
+        return;
+      }
+      if (queuePopupOpen) {
+        setQueuePopupOpen(false);
+        return;
+      }
+      if (location.pathname !== "/" && window.history.length > 1) {
+        navigate(-1);
+        return;
+      }
+      void LinerSystem.moveTaskToBack().catch(() => undefined);
+    });
+    return () => {
+      void handle.then((h) => h.remove()).catch(() => undefined);
+    };
+  }, [
+    isAndroid,
+    fullscreenPlayerOpen,
+    setFullscreenPlayerOpen,
+    searchOpen,
+    closeSearch,
+    settingsOpen,
+    closeSettings,
+    queuePopupOpen,
+    location.pathname,
+    navigate,
+  ]);
 
   const openFullscreenPlayer = useCallback(() => {
     setFullscreenPlayerOpen(true);
@@ -961,10 +1010,18 @@ export default function AppFrame({ children }: AppFrameProps) {
   return (
     <div
       ref={appFrameRef}
-      className={`app-shell-enter relative flex flex-col h-full w-full overflow-hidden p-1.5 gap-1.5 ${
+      className={`app-shell-enter relative flex flex-col h-full w-full overflow-hidden ${
+        isMobile ? "p-0 gap-0" : "p-1.5 gap-1.5"
+      } ${
         isFullscreenPlayer ? "bg-black" : "bg-bg-canvas"
-      } ${isEdgeToEdge ? "rounded-none" : "rounded-item"}`}
-      style={isEdgeToEdge ? undefined : { clipPath: "inset(0 round 12px)" }}
+      } ${isEdgeToEdge || isMobile ? "rounded-none" : "rounded-item"}`}
+      style={
+        isEdgeToEdge || isMobile
+          ? isMobile && !isFullscreenPlayer
+            ? { paddingTop: "env(safe-area-inset-top)" }
+            : undefined
+          : { clipPath: "inset(0 round 12px)" }
+      }
       onScroll={(e) => {
         if (e.currentTarget.scrollLeft !== 0) e.currentTarget.scrollLeft = 0;
         if (e.currentTarget.scrollTop !== 0) e.currentTarget.scrollTop = 0;
@@ -972,23 +1029,31 @@ export default function AppFrame({ children }: AppFrameProps) {
     >
       <div
         className={cn(
-          "flex-1 min-h-0 flex flex-row w-full gap-1.5 overflow-hidden relative z-10",
+          "flex-1 min-h-0 flex flex-row w-full overflow-hidden relative z-10",
+          isMobile ? "gap-0" : "gap-1.5",
           fullscreenPlayerOpen && fullscreenEffectsReady && "invisible",
         )}
       >
-        <aside
-          ref={sidebarRef}
-          className="w-[56px] shrink-0 z-[45] relative flex flex-col"
-        >
-          <Sidebar
-            searchOpen={searchOpen}
-            onSearchToggle={handleSearchToggle}
-          />
-        </aside>
+        {!isMobile && (
+          <aside
+            ref={sidebarRef}
+            className="w-[56px] shrink-0 z-[45] relative flex flex-col"
+          >
+            <Sidebar
+              searchOpen={searchOpen}
+              onSearchToggle={handleSearchToggle}
+            />
+          </aside>
+        )}
 
-        <div className="flex-1 flex flex-col min-w-0 h-full relative gap-1 overflow-hidden">
+        <div
+          className={cn(
+            "flex-1 flex flex-col min-w-0 h-full relative overflow-hidden",
+            isMobile ? "gap-0" : "gap-1",
+          )}
+        >
           <AnimatePresence>
-            {!isFullscreenPlayer && (
+            {!isFullscreenPlayer && !isMobile && (
               <motion.div
                 key="app-header-container"
                 initial={{ opacity: 1 }}
@@ -1011,16 +1076,17 @@ export default function AppFrame({ children }: AppFrameProps) {
             <motion.main
               initial={false}
               animate={{
-                clipPath: isRightDrawerOpen
-                  ? `inset(0px ${RIGHT_DRAWER_WIDTH + SHELL_EDGE_GAP}px 0px 0px round 14px)`
-                  : "inset(0px 0px 0px 0px round 14px)",
+                clipPath:
+                  isRightDrawerOpen && !isMobile
+                    ? `inset(0px ${RIGHT_DRAWER_WIDTH + SHELL_EDGE_GAP}px 0px 0px round 14px)`
+                    : "inset(0px 0px 0px 0px round 0px)",
               }}
               transition={RIGHT_DRAWER_TRANSITION}
               className={cn(
                 // the header only sits on the right now, so pages start at the top:
                 // with their own 8px the hero lines up with the sidebar logo (16px)
                 "flex-1 min-w-0 flex flex-col relative h-full overflow-hidden bg-bg-primary [--page-inset-top:8px]",
-                "rounded-[14px]",
+                isMobile ? "rounded-none" : "rounded-[14px]",
                 "[--page-inset-bottom:0px] [--floating-inset-bottom:0px]",
               )}
             >
@@ -1052,12 +1118,24 @@ export default function AppFrame({ children }: AppFrameProps) {
                   <motion.aside
                     key="right-drawer"
                     ref={queueDrawerRef}
-                    initial={{ x: RIGHT_DRAWER_WIDTH + SHELL_EDGE_GAP }}
-                    animate={{ x: 0 }}
-                    exit={{ x: RIGHT_DRAWER_WIDTH + SHELL_EDGE_GAP }}
+                    initial={
+                      isMobile
+                        ? { y: "100%" }
+                        : { x: RIGHT_DRAWER_WIDTH + SHELL_EDGE_GAP }
+                    }
+                    animate={isMobile ? { y: 0 } : { x: 0 }}
+                    exit={
+                      isMobile
+                        ? { y: "100%" }
+                        : { x: RIGHT_DRAWER_WIDTH + SHELL_EDGE_GAP }
+                    }
                     transition={RIGHT_DRAWER_TRANSITION}
-                    className="pointer-events-auto absolute top-0 bottom-0 right-0 z-[50]"
-                    style={{ width: RIGHT_DRAWER_WIDTH }}
+                    className={
+                      isMobile
+                        ? "pointer-events-auto absolute inset-0 z-[50] bg-bg-canvas"
+                        : "pointer-events-auto absolute top-0 bottom-0 right-0 z-[50]"
+                    }
+                    style={isMobile ? undefined : { width: RIGHT_DRAWER_WIDTH }}
                   >
                     <RightDrawer />
                   </motion.aside>
@@ -1071,7 +1149,10 @@ export default function AppFrame({ children }: AppFrameProps) {
               ref={miniPlayerContainerRef}
               // Above the right drawer (z-50) so the player's volume/speed/queue
               // popups, which live in this stacking context, aren't hidden by it.
-              className="relative z-[55] w-full shrink-0"
+              className={cn(
+                "relative z-[55] w-full shrink-0",
+                isMobile && "px-1.5 py-1.5 bg-bg-canvas",
+              )}
             >
               <MiniPlayer
                 embedded
@@ -1080,6 +1161,13 @@ export default function AppFrame({ children }: AppFrameProps) {
                 onFullscreenOpen={openFullscreenPlayer}
               />
             </div>
+          )}
+
+          {isMobile && !isFullscreenPlayer && (
+            <MobileBottomNav
+              searchOpen={searchOpen}
+              onSearchToggle={handleSearchToggle}
+            />
           )}
         </div>
       </div>
@@ -1159,14 +1247,20 @@ export default function AppFrame({ children }: AppFrameProps) {
                   : { opacity: 0 }
             }
             transition={{ duration: 0.18, ease: SEARCH_SLIDE_EASE }}
-            className="absolute right-0 z-[60] flex flex-col items-center pointer-events-none pt-[54px]"
+            className={`absolute right-0 z-[60] flex flex-col items-center pointer-events-none ${
+              isMobile ? "px-3 pt-3" : "pt-[54px]"
+            }`}
             style={{
-              left: SEARCH_POPUP_LEFT,
-              right: SHELL_EDGE_GAP,
-              top: SEARCH_POPUP_TOP,
+              left: isMobile ? 0 : SEARCH_POPUP_LEFT,
+              right: isMobile ? 0 : SHELL_EDGE_GAP,
+              top: isMobile ? "env(safe-area-inset-top)" : SEARCH_POPUP_TOP,
             }}
           >
-            <div className="relative w-[min(660px,calc(100vw-72px))] h-[54px] pointer-events-auto">
+            <div
+              className={`relative h-[54px] pointer-events-auto ${
+                isMobile ? "w-full" : "w-[min(660px,calc(100vw-72px))]"
+              }`}
+            >
               <motion.div
                 aria-hidden="true"
                 initial={
@@ -1432,7 +1526,7 @@ export default function AppFrame({ children }: AppFrameProps) {
       </AnimatePresence>
 
       <AppOverlays />
-      {isFullscreenPlayer && (
+      {isFullscreenPlayer && !isMobile && (
         <div
           data-theme="dark"
           className="dark absolute top-1.5 right-1.5 z-[80]"

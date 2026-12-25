@@ -8,6 +8,7 @@ import { playerEngine } from "../engine/playerEngine";
 import { RulerControl } from "./speed/RulerControl";
 import { OptionToggle } from "./speed/OptionToggle";
 import { SpeedPresets } from "./speed/SpeedPresets";
+import { isAndroidApp } from "@/shared/platform/runtime";
 
 export interface SpeedPitchPickerProps {
   className?: string;
@@ -41,6 +42,8 @@ export const SpeedPitchPicker = memo(function SpeedPitchPicker({
       currentTrackId && s.trackAudioOverrides?.[currentTrackId]?.speedPitch,
     ),
   );
+
+  const isAndroid = isAndroidApp();
 
   const toggleReverb = (enabled: boolean) => {
     if (enabled && reverbLevel < MIN_REVERB_ON_ENABLE) {
@@ -100,6 +103,7 @@ export const SpeedPitchPicker = memo(function SpeedPitchPicker({
           ariaLabel={t("player.keep_speed_across_tracks")}
           onChange={(keep) => playerEngine.setKeepSpeedAcrossTracks(keep)}
         />
+        {!isAndroid && (
         <div>
           <OptionToggle
             title={
@@ -137,6 +141,7 @@ export const SpeedPitchPicker = memo(function SpeedPitchPicker({
             )}
           </AnimatePresence>
         </div>
+        )}
         <OptionToggle
           title={t("player.save_for_this_song")}
           hint={

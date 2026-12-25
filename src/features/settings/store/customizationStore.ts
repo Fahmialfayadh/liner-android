@@ -1,5 +1,6 @@
 import { useTheme } from "next-themes";
 import { usePageBackdropStore } from "@/shared/lib";
+import { isAndroidApp } from "@/shared/platform/runtime";
 
 function getIsDarkTheme(): boolean {
   if (typeof document === "undefined") return false;
@@ -20,7 +21,8 @@ export function useIsDarkTheme(): boolean {
 }
 
 export function useEffectiveCoverGlow(): boolean {
-  return useIsDarkTheme();
+  const isDark = useIsDarkTheme();
+  return isAndroidApp() ? false : isDark;
 }
 
 export function useHasPageBackdrop(): boolean {

@@ -42,6 +42,7 @@ export const TimelineSlider = memo(function TimelineSlider({
   const [isDragging, setIsDragging] = useState(false);
   const [scrubPosition, setScrubPosition] = useState<number | null>(null);
   const trackRef = useRef<HTMLDivElement>(null);
+  const lastScrubRef = useRef<number>(0);
 
   const duration = Math.max(0, durationMs);
   const currentPosition =
@@ -79,17 +80,22 @@ export const TimelineSlider = memo(function TimelineSlider({
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
 
       const targetPos = calculatePositionFromPointer(e.clientX);
+      lastScrubRef.current = targetPos;
       setScrubPosition(targetPos);
       onScrub?.(targetPos);
 
       const onPointerMove = (ev: PointerEvent) => {
         const pos = calculatePositionFromPointer(ev.clientX);
+        lastScrubRef.current = pos;
         setScrubPosition(pos);
         onScrub?.(pos);
       };
 
-      const onPointerUp = (ev: PointerEvent) => {
-        const finalPos = calculatePositionFromPointer(ev.clientX);
+      const finishDrag = (ev: PointerEvent, cancelled: boolean) => {
+        const finalPos =
+          cancelled || !Number.isFinite(ev.clientX)
+            ? lastScrubRef.current
+            : calculatePositionFromPointer(ev.clientX);
         setIsDragging(false);
         setScrubPosition(null);
         try {
@@ -97,13 +103,16 @@ export const TimelineSlider = memo(function TimelineSlider({
         } catch {}
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
-        window.removeEventListener("pointercancel", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerCancel);
         onSeek(finalPos);
       };
 
+      const onPointerUp = (ev: PointerEvent) => finishDrag(ev, false);
+      const onPointerCancel = (ev: PointerEvent) => finishDrag(ev, true);
+
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onPointerUp);
-      window.addEventListener("pointercancel", onPointerUp);
+      window.addEventListener("pointercancel", onPointerCancel);
     },
     [calculatePositionFromPointer, onScrub, onSeek],
   );
@@ -176,7 +185,7 @@ export const TimelineSlider = memo(function TimelineSlider({
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
-        className="relative flex h-full flex-1 items-center cursor-pointer outline-none"
+        className="relative flex h-full flex-1 items-center cursor-pointer touch-none outline-none"
       >
         <motion.div
           ref={trackRef}

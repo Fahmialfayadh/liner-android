@@ -9,12 +9,15 @@ import { FullscreenFrameGlass } from "./FullscreenFrameGlass";
 import { useLyricsStore, LyricsNotchControls } from "@/features/lyrics";
 import { AnimatePresence, motion } from "framer-motion";
 import { PlayerUiElements } from "./PlayerUiElements";
-import { DownLine } from "@mingcute/react";
+import { SpeedPitchPicker } from "./SpeedPitchPicker";
+import { DownLine, CloseLine } from "@mingcute/react";
+import { PlaybackSpeed } from "@solar-icons/react";
 import { preloadCoverArt, useCoverSrc } from "@/features/covers";
 import KawarpWrapper from "./KawarpWrapper";
 import { CanvasLyricsView } from "./CanvasLyricsView";
 import { useTranslation } from "@/languages";
 import { useSettledLyricsLayout } from "../hooks/useSettledLyricsLayout";
+import { isAndroidApp, useIsMobileShell } from "@/shared/platform/runtime";
 
 const KAWARP_FADE_IN_MS = 600;
 
@@ -34,6 +37,14 @@ export function FullscreenPlayer({
   );
   const coverUrl = currentTrack?.coverUrl;
   const kawarpSrc = useCoverSrc(coverUrl);
+  const isAndroid = isAndroidApp();
+  const isMobile = useIsMobileShell();
+  const [mobileTab, setMobileTab] = useState<"player" | "lyrics">("player");
+  const [mobileSpeedOpen, setMobileSpeedOpen] = useState(false);
+  const playbackRate = usePlayerStore((s) => s.playbackRate) ?? 1;
+  const pitchSemitones = usePlayerStore((s) => s.pitchSemitones) ?? 0;
+  const speedPitchActive =
+    Math.abs(playbackRate - 1) > 0.001 || Math.abs(pitchSemitones) > 0.001;
 
   useEffect(() => {
     if (!currentTrack) {
@@ -114,7 +125,7 @@ export function FullscreenPlayer({
             }}
           />
         )}
-        {effectsReady ? (
+        {effectsReady && !isAndroid ? (
           <KawarpWrapper
             src={kawarpSrc}
             onLoad={onKawarpLoad}
@@ -123,10 +134,131 @@ export function FullscreenPlayer({
         ) : null}
       </div>
 
-      <div className="absolute inset-0 z-[1] bg-black/40" />
+      <div className="absolute inset-0 z-[1] bg-black/45" />
 
-      <FullscreenFrameGlass />
+      {!isAndroid && <FullscreenFrameGlass />}
 
+      {isMobile ? (
+        <div
+          className="absolute inset-0 z-10 flex flex-col px-4"
+          style={{
+            paddingTop: "max(16px, env(safe-area-inset-top))",
+            paddingBottom: "max(16px, env(safe-area-inset-bottom))",
+          }}
+        >
+          <div className="flex shrink-0 items-center justify-between pb-2">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("common.close") || "Close"}
+              className="flex h-10 w-10 items-center justify-center rounded-full border-0 bg-white/10 text-white cursor-pointer"
+            >
+              <DownLine size={22} />
+            </button>
+            {hasLyrics && (
+              <div className="flex items-center gap-1 rounded-full bg-white/10 p-1">
+                <button
+                  type="button"
+                  onClick={() => setMobileTab("player")}
+                  className={cn(
+                    "rounded-full border-0 px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
+                    mobileTab === "player"
+                      ? "bg-white text-black"
+                      : "bg-transparent text-white/75",
+                  )}
+                >
+                  Player
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTab("lyrics")}
+                  className={cn(
+                    "rounded-full border-0 px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
+                    mobileTab === "lyrics"
+                      ? "bg-white text-black"
+                      : "bg-transparent text-white/75",
+                  )}
+                >
+                  {t("player.lyrics") || "Lyrics"}
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileSpeedOpen((v) => !v)}
+              aria-label={t("player.speed_pitch")}
+              className={cn(
+                "relative flex h-10 items-center justify-center gap-1 rounded-full border-0 px-2.5 cursor-pointer transition-colors",
+                mobileSpeedOpen || speedPitchActive
+                  ? "bg-white text-black"
+                  : "bg-white/10 text-white",
+              )}
+            >
+              <PlaybackSpeed
+                size={19}
+                weight={speedPitchActive ? "Bold" : "Outline"}
+              />
+              {Math.abs(playbackRate - 1) > 0.001 && (
+                <span className="text-[11px] font-semibold leading-none">
+                  {playbackRate.toFixed(2).replace(/\.?0+$/, "")}x
+                </span>
+              )}
+            </button>
+          </div>
+          {mobileTab === "lyrics" && hasLyrics ? (
+            <div className="relative min-h-0 flex-1 overflow-hidden">
+              <CanvasLyricsView lyrics={braccatoLyrics} />
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
+              <PlayerUiElements onClose={onClose} layout="vertical" />
+            </div>
+          )}
+
+          <AnimatePresence>
+            {mobileSpeedOpen && (
+              <>
+                <motion.div
+                  key="mobile-speed-backdrop"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16 }}
+                  className="absolute inset-0 z-30 bg-black/55"
+                  onClick={() => setMobileSpeedOpen(false)}
+                />
+                <motion.div
+                  key="mobile-speed-sheet"
+                  data-theme="dark"
+                  initial={{ y: "100%", opacity: 0.6 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  exit={{ y: "100%", opacity: 0.6 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="dark absolute inset-x-3 bottom-3 z-40 rounded-[16px] border border-white/12 bg-[#16161a] p-4 shadow-lg"
+                  style={{
+                    marginBottom: "env(safe-area-inset-bottom)",
+                  }}
+                >
+                  <div className="mb-3 flex items-center justify-between">
+                    <span className="text-[14px] font-semibold text-white">
+                      {t("player.speed_pitch")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMobileSpeedOpen(false)}
+                      aria-label={t("common.close")}
+                      className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-white/10 text-white/80 cursor-pointer"
+                    >
+                      <CloseLine size={16} />
+                    </button>
+                  </div>
+                  <SpeedPitchPicker onClose={() => setMobileSpeedOpen(false)} />
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
+        </div>
+      ) : (
       <div className="absolute inset-1.5 z-10 flex">
         <div className="flex-1 flex flex-col items-center justify-center gap-5">
           <PlayerUiElements
@@ -164,7 +296,9 @@ export function FullscreenPlayer({
           </div>
         </div>
       </div>
+      )}
 
+      {!isMobile && (
       <div className="absolute top-1.5 left-1/2 z-30 flex -translate-x-1/2 justify-center pointer-events-none">
         <AnimatePresence>
           {showTopNotch && (
@@ -197,7 +331,9 @@ export function FullscreenPlayer({
           )}
         </AnimatePresence>
       </div>
+      )}
 
+      {!isMobile && (
       <div className="absolute top-1.5 left-1.5 z-30">
         <Notch align="start" tone="glass" blur>
           <button
@@ -211,6 +347,7 @@ export function FullscreenPlayer({
           </button>
         </Notch>
       </div>
+      )}
     </div>
   );
 }

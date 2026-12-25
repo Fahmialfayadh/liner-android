@@ -88,6 +88,7 @@ export function useWindowDrag({
   enableDoubleClickMaximize = true,
 }: WindowDragOptions = {}) {
   useEffect(() => {
+    if (window.linerElectron?.platform === "android") return;
     // the compositor handles move and double click maximize natively
     if (usesNativeWindowDrag()) {
       return enableNativeWindowDrag(topAreaHeight);

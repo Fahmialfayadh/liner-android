@@ -92,6 +92,11 @@
   --radius-3xl: 16px;
 }
 
+html.is-android body {
+  padding: 0 !important;
+  background: var(--bg-canvas);
+}
+
 :root[data-theme="light"],
 :root.light {
   --bg-canvas: #e4e4e7;
