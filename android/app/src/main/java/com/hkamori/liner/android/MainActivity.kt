@@ -131,12 +131,18 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLogger()
         LinerMediaStores.init(this)
-        authStore = LinerAuthStore(this)
-        loopbackProxy = LinerLoopbackProxy(this).also {
-            try {
-                it.start()
-            } catch (t: Throwable) {
-                Log.e("LinerCrash", "Loopback proxy start failed", t)
+        val app = application as? LinerApplication
+        if (app != null) {
+            authStore = app.authStore
+            loopbackProxy = app.loopbackProxy
+        } else {
+            authStore = LinerAuthStore(this)
+            loopbackProxy = LinerLoopbackProxy(this).also {
+                try {
+                    it.start()
+                } catch (t: Throwable) {
+                    Log.e("LinerCrash", "Failed to start loopback proxy", t)
+                }
             }
         }
         poTokenWorker = PoTokenWebViewWorker(this)
@@ -147,7 +153,15 @@ class MainActivity : BridgeActivity() {
         registerPlugin(LinerSystemPlugin::class.java)
 
         super.onCreate(savedInstanceState)
-
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                bridge.webView.setRendererPriorityPolicy(
+                    WebView.RENDERER_PRIORITY_IMPORTANT,
+                    false, // waivedWhenNotVisible = false agar tidak langsung di-kill saat background
+                )
+            } catch (_: Throwable) {
+            }
+        }
         handleDeeplinkIntent(intent, emitNow = false)
 
         try {
@@ -289,10 +303,6 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onDestroy() {
-        try {
-            if (::loopbackProxy.isInitialized) loopbackProxy.stop()
-        } catch (_: Throwable) {
-        }
         super.onDestroy()
     }
 }
