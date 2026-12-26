@@ -85,6 +85,7 @@ export function useLyricsCanvas(
 
     let size = "";
     const snap = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       const box = snapStage(host, stage);
       const next = `${box.width}x${box.height}@${box.dpr}`;
       if (next === size) return;

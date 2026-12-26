@@ -9,6 +9,8 @@ import {
 } from "@/features/player";
 import { MenuSelect, ToggleSwitch } from "@/shared/ui";
 import { SettingRow, SettingSection, SegmentedControl } from "../controls";
+import { isAndroidApp } from "@/shared/platform/runtime";
+import { LinerSystem } from "@/shared/platform/androidPlugins";
 
 export function PlaybackTab({ searchQuery }: { searchQuery?: string }) {
   const { t } = useTranslation();
@@ -45,9 +47,35 @@ export function PlaybackTab({ searchQuery }: { searchQuery?: string }) {
   );
   const canSelectOutput = mounted && supportsAudioOutputSelection();
 
+  const isAndroid = isAndroidApp();
+  const [batteryUnrestricted, setBatteryUnrestricted] = useState<
+    boolean | null
+  >(null);
+
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    let alive = true;
+    const refresh = () => {
+      void LinerSystem.getBatteryOptimizationStatus()
+        .then((res) => {
+          if (alive) setBatteryUnrestricted(res.ignoring);
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [isAndroid]);
 
   useEffect(() => {
     if (!supportsAudioOutputSelection()) return;
@@ -199,6 +227,29 @@ export function PlaybackTab({ searchQuery }: { searchQuery?: string }) {
           />
         }
       />
+
+      {isAndroid ? (
+        <SettingRow
+          title={t("settings.audio.background_playback.title")}
+          description={t("settings.audio.background_playback.description")}
+          titleKey="settings.audio.background_playback.title"
+          descKey="settings.audio.background_playback.description"
+          searchQuery={searchQuery}
+          control={
+            <button
+              type="button"
+              onClick={() =>
+                void LinerSystem.requestIgnoreBatteryOptimization()
+              }
+              className="rounded-[8px] border border-border-secondary bg-bg-tertiary px-3 py-1.5 text-caption font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer"
+            >
+              {batteryUnrestricted
+                ? t("settings.audio.background_playback.unrestricted")
+                : t("settings.audio.background_playback.configure")}
+            </button>
+          }
+        />
+      ) : null}
     </SettingSection>
   );
 }

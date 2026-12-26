@@ -1037,6 +1037,12 @@
       "download_current_song": {
         "title": "Unduh lagu saat ini",
         "description": "Unduh lagu yang sedang diputar sebagai file MP3."
+      },
+      "background_playback": {
+        "title": "Pemutaran latar belakang tanpa batas",
+        "description": "Izinkan Liner tetap memutar audio saat diminimalkan atau saat penghemat baterai aktif.",
+        "configure": "Izinkan",
+        "unrestricted": "Diizinkan"
       }
     },
     "profile": {

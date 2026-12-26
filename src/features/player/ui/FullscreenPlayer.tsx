@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { usePlayerStore } from "../store/playerStore";
 import { cn } from "@/shared/lib";
@@ -15,7 +15,7 @@ import { isEqActive, FLAT_EQ } from "../engine/equalizer";
 import { DownLine, CloseLine } from "@mingcute/react";
 import { PlaybackSpeed, Tuning2 } from "@solar-icons/react";
 import { preloadCoverArt, useCoverSrc } from "@/features/covers";
-import KawarpWrapper from "./KawarpWrapper";
+const KawarpWrapper = lazy(() => import("./KawarpWrapper"));
 import { CanvasLyricsView } from "./CanvasLyricsView";
 import { useTranslation } from "@/languages";
 import { useSettledLyricsLayout } from "../hooks/useSettledLyricsLayout";
@@ -135,11 +135,13 @@ export function FullscreenPlayer({
           />
         )}
         {effectsReady && !isAndroid ? (
-          <KawarpWrapper
-            src={kawarpSrc}
-            onLoad={onKawarpLoad}
-            onError={onError}
-          />
+          <Suspense fallback={null}>
+            <KawarpWrapper
+              src={kawarpSrc}
+              onLoad={onKawarpLoad}
+              onError={onError}
+            />
+          </Suspense>
         ) : null}
       </div>
 
@@ -332,94 +334,96 @@ export function FullscreenPlayer({
           </AnimatePresence>
         </div>
       ) : (
-      <div className="absolute inset-1.5 z-10 flex">
-        <div className="flex-1 flex flex-col items-center justify-center gap-5">
-          <PlayerUiElements
-            onClose={onClose}
-            layout={isCompactLayout ? "horizontal" : "vertical"}
-          />
-        </div>
-
-        <div
-          className={cn(
-            "h-full min-h-0 flex flex-col relative overflow-hidden",
-            isCompactLayout ? "grow-0 basis-0 px-0" : "grow basis-0 pl-2 pr-6",
-          )}
-        >
-          <div
-            className="flex-1 min-h-0 relative w-full h-full"
-            style={{
-              display: hasLyrics ? "flex" : "none",
-            }}
-          >
-            <AnimatePresence initial={false}>
-              {hasLyrics && (
-                <motion.div
-                  key={`lyrics-${currentTrackId}`}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0, pointerEvents: "none" }}
-                  transition={{ duration: 0.22, ease: "easeInOut" }}
-                  className="absolute inset-0 flex flex-col"
-                >
-                  <CanvasLyricsView lyrics={braccatoLyrics} />
-                </motion.div>
-              )}
-            </AnimatePresence>
+        <div className="absolute inset-1.5 z-10 flex">
+          <div className="flex-1 flex flex-col items-center justify-center gap-5">
+            <PlayerUiElements
+              onClose={onClose}
+              layout={isCompactLayout ? "horizontal" : "vertical"}
+            />
           </div>
-        </div>
-      </div>
-      )}
 
-      {!isMobile && (
-      <div className="absolute top-1.5 left-1/2 z-30 flex -translate-x-1/2 justify-center pointer-events-none">
-        <AnimatePresence>
-          {showTopNotch && (
-            <motion.div
-              key="top-notch"
-              initial={{ opacity: 0, y: -12 }}
-              animate={{
-                opacity: 1,
-                y: 0,
-                transition: { duration: 0.4, ease: [0.32, 0.72, 0, 1] },
-              }}
-              exit={{
-                opacity: 0,
-                y: -12,
-                transition: { duration: 0.24, ease: [0.4, 0, 0.2, 1] },
+          <div
+            className={cn(
+              "h-full min-h-0 flex flex-col relative overflow-hidden",
+              isCompactLayout
+                ? "grow-0 basis-0 px-0"
+                : "grow basis-0 pl-2 pr-6",
+            )}
+          >
+            <div
+              className="flex-1 min-h-0 relative w-full h-full"
+              style={{
+                display: hasLyrics ? "flex" : "none",
               }}
             >
-              <FullscreenTopNotch>
-                {showLyricsControls && (
-                  <LyricsNotchControls hasLyrics={hasLyrics} />
+              <AnimatePresence initial={false}>
+                {hasLyrics && (
+                  <motion.div
+                    key={`lyrics-${currentTrackId}`}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0, pointerEvents: "none" }}
+                    transition={{ duration: 0.22, ease: "easeInOut" }}
+                    className="absolute inset-0 flex flex-col"
+                  >
+                    <CanvasLyricsView lyrics={braccatoLyrics} />
+                  </motion.div>
                 )}
-                {isLyricsLoading && <LyricsNotchStatus kind="loading" />}
-                {isLyricsMissing && (
-                  <LyricsNotchStatus
-                    kind={isInstrumental ? "instrumental" : "missing"}
-                  />
-                )}
-              </FullscreenTopNotch>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
       )}
 
       {!isMobile && (
-      <div className="absolute top-1.5 left-1.5 z-30">
-        <Notch align="start" tone="glass" blur>
-          <button
-            type="button"
-            aria-label={t("player.close_fullscreen")}
-            onClick={onClose}
-            data-no-window-drag
-            className="inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-control border-none bg-transparent text-white/70 transition-colors select-none hover:bg-white/10 hover:text-white active:scale-95"
-          >
-            <DownLine size={16} />
-          </button>
-        </Notch>
-      </div>
+        <div className="absolute top-1.5 left-1/2 z-30 flex -translate-x-1/2 justify-center pointer-events-none">
+          <AnimatePresence>
+            {showTopNotch && (
+              <motion.div
+                key="top-notch"
+                initial={{ opacity: 0, y: -12 }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  transition: { duration: 0.4, ease: [0.32, 0.72, 0, 1] },
+                }}
+                exit={{
+                  opacity: 0,
+                  y: -12,
+                  transition: { duration: 0.24, ease: [0.4, 0, 0.2, 1] },
+                }}
+              >
+                <FullscreenTopNotch>
+                  {showLyricsControls && (
+                    <LyricsNotchControls hasLyrics={hasLyrics} />
+                  )}
+                  {isLyricsLoading && <LyricsNotchStatus kind="loading" />}
+                  {isLyricsMissing && (
+                    <LyricsNotchStatus
+                      kind={isInstrumental ? "instrumental" : "missing"}
+                    />
+                  )}
+                </FullscreenTopNotch>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
+
+      {!isMobile && (
+        <div className="absolute top-1.5 left-1.5 z-30">
+          <Notch align="start" tone="glass" blur>
+            <button
+              type="button"
+              aria-label={t("player.close_fullscreen")}
+              onClick={onClose}
+              data-no-window-drag
+              className="inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-control border-none bg-transparent text-white/70 transition-colors select-none hover:bg-white/10 hover:text-white active:scale-95"
+            >
+              <DownLine size={16} />
+            </button>
+          </Notch>
+        </div>
       )}
     </div>
   );

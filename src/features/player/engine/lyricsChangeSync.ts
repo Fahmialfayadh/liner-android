@@ -55,6 +55,9 @@ export function initLyricsChangeSync() {
   if (started || typeof window === "undefined") return;
   started = true;
   window.setTimeout(() => void check(), FIRST_CHECK_DELAY_MS);
-  window.setInterval(() => void check(), CHECK_EVERY_MS);
+  window.setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    void check();
+  }, CHECK_EVERY_MS);
   window.addEventListener("online", () => void check());
 }

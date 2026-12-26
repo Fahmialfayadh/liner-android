@@ -1219,6 +1219,12 @@
       "download_current_song": {
         "title": "Download current song",
         "description": "Download the currently playing track as an MP3 file."
+      },
+      "background_playback": {
+        "title": "Unrestricted background playback",
+        "description": "Allow Liner to keep playing audio when minimized or when battery optimization is active.",
+        "configure": "Allow",
+        "unrestricted": "Allowed"
       }
     },
     "profile": {

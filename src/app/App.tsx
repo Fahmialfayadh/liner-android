@@ -4,12 +4,11 @@ import {
   ToastProvider,
   AppleEmojiProvider,
   RootErrorBoundary,
-  GlobalTooltip,
   WindowAnimationContainer,
   OverlayScrollbar,
 } from "@/shared/ui";
 import { useWindowDrag } from "@/shared/hooks";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { useAppIconSync, useHiddenStore } from "@/features/player";
 import { I18nProvider } from "@/languages";
 import { AuthLock, useAuthStore } from "@/features/auth";
@@ -28,6 +27,8 @@ import { HumanCheckNotice } from "@/features/human-check";
 import { useThemeCustomizationSync } from "@/features/settings";
 import { isAndroidApp } from "@/shared/platform/runtime";
 import "./globals.css";
+
+const LazyGlobalTooltip = lazy(() => import("@/shared/ui/GlobalTooltip"));
 
 function AppIconSync() {
   useAppIconSync();
@@ -86,7 +87,11 @@ export default function App() {
         enableSystem={true}
         disableTransitionOnChange
       >
-        {!android && <GlobalTooltip />}
+        {!android && (
+          <Suspense fallback={null}>
+            <LazyGlobalTooltip />
+          </Suspense>
+        )}
         <ThemeSync />
         {!android && <AppIconSync />}
         <HiddenSync />
