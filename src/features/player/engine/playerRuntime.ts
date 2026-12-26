@@ -9,13 +9,10 @@ import { isLocalTrackId } from "@/shared/media/local";
 import { isSavedTrack } from "@/shared/media/saved";
 import { pitchShifter } from "./pitchShifter";
 import { FLAT_EQ, isEqActive } from "./equalizer";
-import {
-  isNativeAudioElement,
-  NativeAudioElement,
-} from "./nativeAudioElement";
+import { isNativeAudioElement, NativeAudioElement } from "./nativeAudioElement";
 import { isAndroidApp } from "@/shared/platform/runtime";
 import { saveAudioCacheBytesToAndroid } from "@/shared/platform/androidElectronAdapter";
-import { LinerStorage } from "@/shared/platform/androidPlugins";
+import { LinerPlayer, LinerStorage } from "@/shared/platform/androidPlugins";
 import {
   applyAudioSink,
   evaluateOutputChange,
@@ -130,6 +127,7 @@ export class PlayerRuntime {
   } | null = null;
   public onEnded?: () => void;
   public onError?: (info: { trackId: string; message: string }) => void;
+  public onNativeTrackChange?: (trackId: string) => void;
 
   constructor() {
     if (isAndroidApp()) {
@@ -196,7 +194,57 @@ export class PlayerRuntime {
 
     this.setupDeviceChangeListener();
     this.setupMediaSession();
+    if (isNativeAudioElement(this.audio)) {
+      void this.reattachNativePlayback();
+    }
     log("green", "boot", "player runtime initialized");
+  }
+
+  private async reattachNativePlayback(): Promise<void> {
+    if (!isNativeAudioElement(this.audio)) return;
+    try {
+      const snap = await LinerPlayer.getState();
+      if (!snap.hasMediaItem || !snap.trackId) return;
+      if (this.currentTrackId) return;
+      if (!this.audio.reattachFromNativeState(snap)) return;
+
+      this.currentTrackId = snap.trackId;
+      this.attachedTrackId = snap.trackId;
+
+      const store = usePlayerStore.getState();
+      if (store.currentTrack?.id !== snap.trackId) {
+        const idx = store.queue.findIndex((t) => t.id === snap.trackId);
+        if (idx !== -1) {
+          store.setCurrentTrack(store.queue[idx], idx);
+        }
+      }
+      if (typeof snap.currentTimeSec === "number") {
+        store.setPosition(Math.round(snap.currentTimeSec * 1000));
+      }
+      if (typeof snap.durationSec === "number" && snap.durationSec > 0) {
+        store.setDuration(Math.round(snap.durationSec * 1000));
+      }
+      store.setStatus(snap.paused ? "paused" : "playing");
+      this.applyPlaybackRateAndPitch();
+    } catch {
+      // Ignore if native bridge is unavailable (e.g. unit tests)
+    }
+  }
+
+  private async stageNextNativeTrack(track: Track, url: string): Promise<void> {
+    if (!isNativeAudioElement(this.audio) || !url) return;
+    try {
+      await LinerPlayer.setNextTrack({
+        url,
+        trackId: track.id,
+        title: track.title,
+        artist: track.artists,
+        album: (track as { albumTitle?: string }).albumTitle || "Liner",
+        coverUrl: track.coverUrl || undefined,
+      });
+    } catch {
+      // Ignore staging failures
+    }
   }
 
   private async applyOutputDevice(deviceId: string) {
@@ -364,7 +412,10 @@ export class PlayerRuntime {
           trackId: track.id,
           title: track.title,
           artist: track.artists,
-          album: (track as { albumTitle?: string }).albumTitle || track.album?.title || "Liner",
+          album:
+            (track as { albumTitle?: string }).albumTitle ||
+            track.album?.title ||
+            "Liner",
           coverUrl: track.coverUrl || "",
         });
       }
@@ -508,6 +559,17 @@ export class PlayerRuntime {
       if (st === "playing") {
         usePlayerStore.getState().setStatus("paused");
       }
+    });
+
+    audioEl.addEventListener("trackchange", (ev) => {
+      if (this.isResetting || audioEl !== this.audio) return;
+      const trackId = (ev as CustomEvent<{ trackId?: string }>).detail?.trackId;
+      if (!trackId || trackId === this.currentTrackId) return;
+      this.currentTrackId = trackId;
+      this.attachedTrackId = trackId;
+      this.recoveryAttempts = 0;
+      this.recoveryHoldUntilMs = null;
+      this.onNativeTrackChange?.(trackId);
     });
 
     audioEl.addEventListener("error", () => {
@@ -821,12 +883,35 @@ export class PlayerRuntime {
   }
 
   public async preloadTrack(track: Track): Promise<void> {
-    if (isLocalTrackId(track.id) || isSavedTrack(track.id)) return;
     if (this.currentTrackId === track.id) return;
+    if (isLocalTrackId(track.id) || isSavedTrack(track.id)) {
+      if (isNativeAudioElement(this.audio)) {
+        try {
+          const stream = await resolvePlaybackStream(track);
+          if (stream?.url) {
+            await this.stageNextNativeTrack(track, stream.url);
+          }
+        } catch {}
+      }
+      return;
+    }
     if (this.preloadingTrackId === track.id) return;
 
-    const cached = await linerDb.getAudio(track.id);
-    if (cached) return;
+    if (isNativeAudioElement(this.audio)) {
+      const androidCached = await LinerStorage.hasAudioCache({
+        trackId: track.id,
+      }).catch(() => ({ exists: false, byteSize: 0, key: "" }));
+      if (androidCached.exists && androidCached.byteSize > 0) {
+        await this.stageNextNativeTrack(
+          track,
+          `liner-local://cache-audio/${androidCached.key}`,
+        );
+        return;
+      }
+    } else {
+      const cached = await linerDb.getAudio(track.id);
+      if (cached) return;
+    }
 
     this.preloadAbortController?.abort();
     const controller = new AbortController();
@@ -853,6 +938,19 @@ export class PlayerRuntime {
           ))
         )
           return;
+        if (isNativeAudioElement(this.audio)) {
+          const androidSaved = await LinerStorage.hasAudioCache({
+            trackId: track.id,
+          }).catch(() => ({ exists: false, byteSize: 0, key: "" }));
+          if (androidSaved.exists && androidSaved.byteSize > 0) {
+            await this.stageNextNativeTrack(
+              track,
+              `liner-local://cache-audio/${androidSaved.key}`,
+            );
+          } else if (stream.url) {
+            await this.stageNextNativeTrack(track, stream.url);
+          }
+        }
         log(
           "green",
           "preload",
@@ -958,12 +1056,16 @@ export class PlayerRuntime {
       }
 
       const androidCached =
-        isNativeAudioElement(this.audio) && !bypassCache && !isSavedTrack(track.id)
-          ? await LinerStorage.hasAudioCache({ trackId: track.id }).catch(() => ({
-              exists: false,
-              byteSize: 0,
-              key: "",
-            }))
+        isNativeAudioElement(this.audio) &&
+        !bypassCache &&
+        !isSavedTrack(track.id)
+          ? await LinerStorage.hasAudioCache({ trackId: track.id }).catch(
+              () => ({
+                exists: false,
+                byteSize: 0,
+                key: "",
+              }),
+            )
           : null;
 
       const isValidCachedBlob = isNativeAudioElement(this.audio)
@@ -1005,7 +1107,11 @@ export class PlayerRuntime {
         const sourceUrl = isNativeAudioElement(this.audio)
           ? `liner-local://cache-audio/${androidCached!.key}`
           : URL.createObjectURL(cachedAudio!.blob);
-        this.attachSource(sourceUrl, !isNativeAudioElement(this.audio), track.id);
+        this.attachSource(
+          sourceUrl,
+          !isNativeAudioElement(this.audio),
+          track.id,
+        );
         this.audio.volume = 0;
         this.audio.load();
         this.applyPlaybackRateAndPitch();

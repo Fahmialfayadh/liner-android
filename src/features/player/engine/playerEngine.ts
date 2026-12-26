@@ -411,6 +411,8 @@ class PlayerEngine {
         this.history.onTrackCompleted(isRepeatOne);
       };
       playerRuntime.onError = (info) => this.handlePlaybackError(info);
+      playerRuntime.onNativeTrackChange = (trackId) =>
+        this.handleNativeTrackChange(trackId);
     }
 
     if (typeof window !== "undefined") {
@@ -897,12 +899,17 @@ class PlayerEngine {
         clearTimeout(this.radioAppendTimeout);
         this.radioAppendTimeout = null;
       }
-      await this.appendSimilarTracksForSeed(waitSession, store.currentTrack.id);
+      await Promise.race([
+        this.appendSimilarTracksForSeed(waitSession, store.currentTrack.id),
+        new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
+      ]);
       if (waitSession !== this.sessionId) return;
       if (usePlayerStore.getState().queue.length > lengthBefore) {
         await this.skipNext(isAutoEnd);
         return;
       }
+      store.setStatus("paused");
+      return;
     }
 
     if (nextIndex === null) {
@@ -1141,6 +1148,8 @@ class PlayerEngine {
         }
         if (autoPlay || store.status === "playing") {
           void playerRuntime.loadAndPlay(store.currentTrack, nextMs);
+        } else {
+          playerRuntime.seek(nextMs);
         }
         return;
       }
@@ -1419,6 +1428,29 @@ class PlayerEngine {
       coverUrl: item.coverUrl || selected.coverUrl,
       durationMs: item.durationMs ?? 0,
     }));
+  }
+
+  private handleNativeTrackChange(trackId: string): void {
+    const store = usePlayerStore.getState();
+    if (store.currentTrack?.id === trackId) return;
+    const nextIndex = store.queue.findIndex((t) => t.id === trackId);
+    if (nextIndex === -1) return;
+    const nextTrack = store.queue[nextIndex];
+    const isRepeatOne = store.repeat === "one";
+    this.history.onTrackCompleted(isRepeatOne);
+    this.sessionId += 1;
+    const mySession = this.sessionId;
+    store.setCurrentTrack(nextTrack, nextIndex);
+    store.setPosition(0);
+    store.setDuration(nextTrack.durationMs ?? 0);
+    store.setStatus("playing");
+    this.maybeExtendQueue(
+      mySession,
+      nextTrack.id,
+      nextIndex,
+      store.queue.length,
+    );
+    this.preloadNextTrack(usePlayerStore.getState());
   }
 
   private handlePlaybackError(info: {
