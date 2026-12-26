@@ -398,6 +398,7 @@ class PlayerEngine {
   private radioFetchInFlight: Promise<void> | null = null;
   private consecutiveAutoSkips = 0;
   private lastPreloadKey: string | null = null;
+  private lastStageKey: string | null = null;
   private inFlightLyricsPrefetches = new Map<string, Promise<void>>();
 
   constructor() {
@@ -411,8 +412,8 @@ class PlayerEngine {
         this.history.onTrackCompleted(isRepeatOne);
       };
       playerRuntime.onError = (info) => this.handlePlaybackError(info);
-      playerRuntime.onNativeTrackChange = (trackId) =>
-        this.handleNativeTrackChange(trackId);
+      playerRuntime.onNativeTrackChange = (trackId, options) =>
+        this.handleNativeTrackChange(trackId, options);
     }
 
     if (typeof window !== "undefined") {
@@ -436,6 +437,7 @@ class PlayerEngine {
           prevTrackId = trackId;
           newTrack = true;
           this.lastPreloadKey = null;
+          this.lastStageKey = null;
           if (state.currentTrack) {
             this.history.startTrack(state.currentTrack, state.playbackContext);
           } else {
@@ -467,12 +469,23 @@ class PlayerEngine {
       g.__playerEngineUnsub = unsub;
 
       const restoreLyricsForHydratedTrack = () => {
-        const state = usePlayerStore.getState();
-        const restoredTrack = state.currentTrack;
-        if (restoredTrack) {
-          prevTrackId = restoredTrack.id;
-          void this.fetchLyricsForTrack(restoredTrack);
-          this.preloadNextTrack(state);
+        const applyHydratedState = () => {
+          const state = usePlayerStore.getState();
+          playerRuntime?.setRepeatMode(state.repeat);
+          const restoredTrack = state.currentTrack;
+          if (restoredTrack) {
+            prevTrackId = restoredTrack.id;
+            void this.fetchLyricsForTrack(restoredTrack);
+            this.preloadNextTrack(state);
+          }
+        };
+
+        if (playerRuntime?.isNativePlayback()) {
+          void playerRuntime.syncNativePlayback(false).then(() => {
+            applyHydratedState();
+          });
+        } else {
+          applyHydratedState();
         }
       };
 
@@ -789,6 +802,7 @@ class PlayerEngine {
         const latestStore = usePlayerStore.getState();
         const updatedQueue = [track, ...additions];
         latestStore.setQueue(updatedQueue);
+        this.preloadNextTrack(usePlayerStore.getState());
         const sample = additions
           .slice(0, 3)
           .map((t) => `"${t.title}" by ${t.artists || "Unknown"}`)
@@ -1088,6 +1102,8 @@ class PlayerEngine {
 
   public setRepeat(mode: RepeatMode): void {
     usePlayerStore.getState().setRepeat(mode);
+    playerRuntime?.setRepeatMode(mode);
+    this.preloadNextTrack(usePlayerStore.getState());
   }
 
   public setShuffle(enabled: boolean): void {
@@ -1118,6 +1134,7 @@ class PlayerEngine {
         store.setQueue([...played, current, ...unshuffledUpcoming]);
         this.originalUpcomingQueue = [];
       }
+      this.preloadNextTrack(usePlayerStore.getState());
     }
   }
 
@@ -1177,7 +1194,7 @@ class PlayerEngine {
     if (store.shuffle) {
       this.originalUpcomingQueue.push(track);
     }
-    this.preloadNextTrack(store);
+    this.preloadNextTrack(usePlayerStore.getState());
   }
 
   public playNext(track: Track): void {
@@ -1211,7 +1228,7 @@ class PlayerEngine {
     if (store.shuffle) {
       this.originalUpcomingQueue.unshift(track);
     }
-    this.preloadNextTrack(store);
+    this.preloadNextTrack(usePlayerStore.getState());
   }
 
   public async stopAndClear(): Promise<void> {
@@ -1229,7 +1246,9 @@ class PlayerEngine {
     this.originalUpcomingQueue = [];
     this.playlistSource = null;
     this.lastPreloadKey = null;
+    this.lastStageKey = null;
     this.consecutiveAutoSkips = 0;
+    playerRuntime?.clearStagedQueue();
     playerRuntime?.stop();
     usePlayerStore.getState().resetPlayback();
     useLyricsStore.getState().reset();
@@ -1242,6 +1261,9 @@ class PlayerEngine {
     this.masterPlaylist = [];
     this.originalUpcomingQueue = [];
     this.playlistSource = null;
+    this.lastPreloadKey = null;
+    this.lastStageKey = null;
+    playerRuntime?.clearStagedQueue();
   }
 
   public syncPlaylistTracks(context: string, tracks: Track[]): void {
@@ -1314,6 +1336,7 @@ class PlayerEngine {
       ...store.queue,
       ...drawShuffled(source, SHUFFLE_REFILL_CHUNK),
     ]);
+    this.preloadNextTrack(usePlayerStore.getState());
   }
 
   private drawRestOfShuffle(): void {
@@ -1361,7 +1384,7 @@ class PlayerEngine {
     if (newCurrentIndex !== store.currentIndex) {
       store.setCurrentTrack(store.currentTrack, newCurrentIndex);
     }
-    this.preloadNextTrack(store);
+    this.preloadNextTrack(usePlayerStore.getState());
   }
 
   // the playing track is not removable from here: skip it instead
@@ -1430,10 +1453,25 @@ class PlayerEngine {
     }));
   }
 
-  private handleNativeTrackChange(trackId: string): void {
+  private handleNativeTrackChange(
+    trackId: string,
+    options?: { paused?: boolean },
+  ): void {
     const store = usePlayerStore.getState();
     if (store.currentTrack?.id === trackId) return;
-    const nextIndex = store.queue.findIndex((t) => t.id === trackId);
+    // Search forward from currentIndex + 1 first so duplicate tracks in a playlist
+    // advance in order instead of jumping backwards.
+    let nextIndex = -1;
+    const startIdx = Math.max(0, store.currentIndex + 1);
+    for (let i = startIdx; i < store.queue.length; i++) {
+      if (store.queue[i]?.id === trackId) {
+        nextIndex = i;
+        break;
+      }
+    }
+    if (nextIndex === -1) {
+      nextIndex = store.queue.findIndex((t) => t.id === trackId);
+    }
     if (nextIndex === -1) return;
     const nextTrack = store.queue[nextIndex];
     const isRepeatOne = store.repeat === "one";
@@ -1443,7 +1481,7 @@ class PlayerEngine {
     store.setCurrentTrack(nextTrack, nextIndex);
     store.setPosition(0);
     store.setDuration(nextTrack.durationMs ?? 0);
-    store.setStatus("playing");
+    store.setStatus(options?.paused ? "paused" : "playing");
     this.maybeExtendQueue(
       mySession,
       nextTrack.id,
@@ -1681,7 +1719,7 @@ class PlayerEngine {
       `appending ${additions.length} tracks from ${radioSourceLabel(source)} (history=${historyIds.length}): [${sample}]`,
     );
     state.setQueue([...state.queue, ...additions]);
-    this.preloadNextTrack(state);
+    this.preloadNextTrack(usePlayerStore.getState());
   }
 
   private async syncDiscordPresence(
@@ -1692,23 +1730,61 @@ class PlayerEngine {
   private preloadNextTrack(state: PlayerState): void {
     const queue = state.queue;
     const currentIndex = state.currentIndex;
-    let nextTrack: Track | null = null;
-    if (currentIndex >= 0 && currentIndex < queue.length - 1) {
-      nextTrack = queue[currentIndex + 1];
-    } else if (
-      state.repeat === "all" &&
-      queue.length > 0 &&
-      !isRadioContext(state.playbackContext)
-    ) {
-      nextTrack = queue[0];
-    }
+    const currentId = state.currentTrack?.id || "none";
+    const nativeRepeatOne =
+      state.repeat === "one" ||
+      (state.repeat === "all" &&
+        queue.length === 1 &&
+        !isRadioContext(state.playbackContext));
+    playerRuntime?.setRepeatMode(nativeRepeatOne ? "one" : "off");
 
-    if (!nextTrack) {
-      this.lastPreloadKey = null;
+    if (nativeRepeatOne) {
+      this.lastStageKey = `${currentId}|one`;
+      playerRuntime?.clearStagedQueue();
       return;
     }
 
-    const currentId = state.currentTrack?.id || "none";
+    const upcoming: Track[] = [];
+    if (currentIndex >= 0 && queue.length > 0) {
+      for (
+        let i = currentIndex + 1;
+        i < queue.length && upcoming.length < 10;
+        i++
+      ) {
+        upcoming.push(queue[i]);
+      }
+      if (
+        state.repeat === "all" &&
+        !isRadioContext(state.playbackContext) &&
+        queue.length > 1
+      ) {
+        for (let offset = 0; upcoming.length < 10; offset++) {
+          const idx = (currentIndex + 1 + upcoming.length) % queue.length;
+          // Avoid duplicating the exact same track back-to-back if queue has 1 unique track
+          const candidate = queue[idx];
+          if (!candidate) break;
+          upcoming.push(candidate);
+          if (offset >= 20) break;
+        }
+      }
+    }
+
+    const nextTrack = upcoming[0] ?? null;
+    if (!nextTrack) {
+      this.lastPreloadKey = null;
+      this.lastStageKey = null;
+      playerRuntime?.clearStagedQueue();
+      return;
+    }
+
+    // Stage key tracks the full upcoming window so queue edits / radio refills always re-stage
+    // even when nextTrack (index + 1) stays unchanged.
+    const stageKey = `${currentId}|${state.repeat}|${upcoming.map((t) => t.id).join(",")}`;
+    if (playerRuntime && this.lastStageKey !== stageKey) {
+      this.lastStageKey = stageKey;
+      void playerRuntime.stageQueueTracks(upcoming);
+    }
+
     const preloadKey = `${currentId}->${nextTrack.id}`;
     if (this.lastPreloadKey === preloadKey) {
       return;

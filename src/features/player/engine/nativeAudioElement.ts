@@ -72,17 +72,43 @@ export class NativeAudioElement extends EventTarget {
     void LinerPlayer.addListener("playerEvent", (ev: LinerPlayerEvent) => {
       if (ev.type === "trackchange") {
         if (ev.trackId) {
-          this._meta = { ...this._meta, trackId: ev.trackId };
+          this._meta = {
+            ...this._meta,
+            trackId: ev.trackId,
+            ...(ev.title ? { title: ev.title } : {}),
+            ...(ev.artist ? { artist: ev.artist } : {}),
+            ...(ev.album ? { album: ev.album } : {}),
+            ...(ev.coverUrl ? { coverUrl: ev.coverUrl } : {}),
+          };
+          const nextUrl = ev.url || this._src || `liner-native://${ev.trackId}`;
+          this._src = nextUrl;
+          this._loadedForSrc = nextUrl;
+          this._error = null;
+          this._intent = null;
+          this._playGuardUntil = 0;
+          this._seekGuardUntil = 0;
           this._currentTime = Math.max(0, ev.currentTimeSec ?? 0);
-          if (typeof ev.durationSec === "number" && ev.durationSec > 0) {
+          if (
+            typeof ev.durationSec === "number" &&
+            Number.isFinite(ev.durationSec) &&
+            ev.durationSec > 0
+          ) {
             this._duration = ev.durationSec;
+          } else {
+            this._duration = Number.NaN;
           }
           if (typeof ev.paused === "boolean") {
             this._paused = ev.paused;
           }
+          if (typeof ev.readyState === "number") {
+            this._readyState = ev.readyState;
+          }
           this.dispatchEvent(
             new CustomEvent("trackchange", { detail: { trackId: ev.trackId } }),
           );
+          if (Number.isFinite(this._duration) && this._duration > 0) {
+            this.dispatchEvent(new Event("durationchange"));
+          }
         }
         return;
       }
@@ -108,12 +134,16 @@ export class NativeAudioElement extends EventTarget {
           this._currentTime = Math.max(0, ev.currentTimeSec);
         }
       }
+      let durationUpdated = false;
       if (
         typeof ev.durationSec === "number" &&
         Number.isFinite(ev.durationSec) &&
         ev.durationSec > 0
       ) {
-        this._duration = ev.durationSec;
+        if (this._duration !== ev.durationSec) {
+          this._duration = ev.durationSec;
+          durationUpdated = true;
+        }
       }
       if (
         typeof ev.bufferedEndSec === "number" &&
@@ -162,6 +192,9 @@ export class NativeAudioElement extends EventTarget {
         this._error = null;
       }
       this.dispatchEvent(new Event(ev.type));
+      if (durationUpdated && ev.type !== "durationchange") {
+        this.dispatchEvent(new Event("durationchange"));
+      }
     }).catch(() => undefined);
 
     void LinerPlayer.addListener("mediaAction", (ev: LinerMediaActionEvent) => {
@@ -220,14 +253,25 @@ export class NativeAudioElement extends EventTarget {
     void LinerPlayer.setAudioEffects(options).catch(() => undefined);
   }
 
+  public setNativeRepeatMode(mode: "off" | "one"): void {
+    void LinerPlayer.setRepeatMode({ mode }).catch(() => undefined);
+  }
+
   public reattachFromNativeState(snap: LinerPlaybackSnapshot): boolean {
-    if (!snap.hasMediaItem || !snap.url) return false;
-    this._src = snap.url;
-    this._loadedForSrc = snap.url;
+    if (!snap.hasMediaItem || (!snap.url && !snap.trackId)) return false;
+    const resolvedUrl = snap.url || `liner-native://${snap.trackId}`;
+    this._src = resolvedUrl;
+    this._loadedForSrc = resolvedUrl;
     this._error = null;
     this._currentTime = Math.max(0, snap.currentTimeSec ?? 0);
-    if (typeof snap.durationSec === "number" && snap.durationSec > 0) {
+    if (
+      typeof snap.durationSec === "number" &&
+      Number.isFinite(snap.durationSec) &&
+      snap.durationSec > 0
+    ) {
       this._duration = snap.durationSec;
+    } else {
+      this._duration = Number.NaN;
     }
     this._bufferedEnd = Math.max(0, snap.bufferedEndSec ?? 0);
     this._paused = snap.paused;
@@ -362,7 +406,7 @@ export class NativeAudioElement extends EventTarget {
     }
   }
 
-  load(): void {
+  load(autoplay: boolean = false): void {
     if (!this._src) {
       this.dispatchEvent(new Event("emptied"));
       return;
@@ -376,7 +420,7 @@ export class NativeAudioElement extends EventTarget {
       album: this._meta.album || "Liner",
       coverUrl: this._meta.coverUrl || undefined,
       startPositionMs: Math.round(this._currentTime * 1000),
-      autoplay: false,
+      autoplay,
     }).catch((err) => {
       this._error = {
         code: 2,
@@ -392,12 +436,13 @@ export class NativeAudioElement extends EventTarget {
 
   async play(): Promise<void> {
     if (!this._src) return;
-    if (this._loadedForSrc !== this._src) {
-      this.load();
-    }
     this._paused = false;
     this._intent = "play";
     this._playGuardUntil = Date.now() + 700;
+    if (this._loadedForSrc !== this._src) {
+      this.load(true);
+      return;
+    }
     await LinerPlayer.play();
   }
 

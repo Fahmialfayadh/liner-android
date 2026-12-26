@@ -10,7 +10,9 @@ const mocks = vi.hoisted(() => ({
   setPlaybackParameters: vi.fn(async () => undefined),
   setAudioEffects: vi.fn(async () => undefined),
   setNextTrack: vi.fn(async () => undefined),
+  stageQueue: vi.fn(async () => undefined),
   clearNextTrack: vi.fn(async () => undefined),
+  setRepeatMode: vi.fn(async () => undefined),
   getState: vi.fn(async () => ({ hasMediaItem: false, paused: true })),
   updateMetadata: vi.fn(async () => undefined),
   addListener: vi.fn(
@@ -135,5 +137,78 @@ describe("NativeAudioElement", () => {
     expect(el.currentTime).toBe(0);
     expect(el.duration).toBe(200);
     expect(el.paused).toBe(false);
+  });
+
+  it("resets stale duration and updates src on trackchange without durationSec, then emits durationchange on later timeupdate", () => {
+    let listener: ((ev: Record<string, unknown>) => void) | undefined;
+    mocks.addListener.mockImplementationOnce(async (_name, cb) => {
+      listener = cb;
+      return { remove: async () => undefined };
+    });
+
+    const el = new NativeAudioElement();
+    const onDurationChange = vi.fn();
+    el.addEventListener("durationchange", onDurationChange);
+
+    el.src = "liner-local://cache-audio/0123456789abcdef0123";
+    listener?.({
+      type: "durationchange",
+      durationSec: 300,
+      currentTimeSec: 10,
+      paused: false,
+    });
+    expect(el.duration).toBe(300);
+
+    // Native gapless transition without durationSec yet must NOT keep 300s from previous track
+    listener?.({
+      type: "trackchange",
+      trackId: "yt:shorter-track",
+      url: "https://example.com/shorter.webm",
+      currentTimeSec: 0,
+      paused: false,
+    });
+
+    expect(el.src).toBe("https://example.com/shorter.webm");
+    expect(Number.isNaN(el.duration)).toBe(true);
+
+    // Later timeupdate supplies the real duration and notifies durationchange listeners
+    onDurationChange.mockClear();
+    listener?.({
+      type: "timeupdate",
+      currentTimeSec: 0.5,
+      durationSec: 180,
+      paused: false,
+    });
+    expect(el.duration).toBe(180);
+    expect(onDurationChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("reattaches from snapshot even when url is absent and uses atomic autoplay load", async () => {
+    const el = new NativeAudioElement();
+    mocks.load.mockClear();
+    mocks.play.mockClear();
+
+    const attached = el.reattachFromNativeState({
+      hasMediaItem: true,
+      trackId: "yt:fallback-id",
+      paused: false,
+      currentTimeSec: 15,
+    });
+    expect(attached).toBe(true);
+    expect(el.src).toBe("liner-native://yt:fallback-id");
+    expect(Number.isNaN(el.duration)).toBe(true);
+
+    el.src = "https://example.com/track.webm";
+    await el.play();
+    expect(mocks.load).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://example.com/track.webm",
+        autoplay: true,
+      }),
+    );
+    expect(mocks.play).not.toHaveBeenCalled();
+
+    el.setNativeRepeatMode("one");
+    expect(mocks.setRepeatMode).toHaveBeenCalledWith({ mode: "one" });
   });
 });

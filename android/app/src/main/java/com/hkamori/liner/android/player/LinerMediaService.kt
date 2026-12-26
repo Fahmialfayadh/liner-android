@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -13,7 +14,6 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -24,76 +24,51 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.hkamori.liner.android.MainActivity
 import com.hkamori.liner.android.net.LinerHttpClient
 import com.hkamori.liner.android.storage.LinerMediaStores
 
-data class PlayerEventPayload(
-    val type: String,
-    val currentTimeSec: Double? = null,
-    val durationSec: Double? = null,
-    val bufferedEndSec: Double? = null,
-    val paused: Boolean? = null,
-    val readyState: Int? = null,
-    val networkState: Int? = null,
-    val errorCode: Int? = null,
-    val errorMessage: String? = null,
-    val trackId: String? = null,
-)
-data class LoadedTrack(
-    val url: String,
-    val trackId: String,
-    val title: String,
-    val artist: String,
-    val album: String,
-    val coverUrl: String?,
-)
+object LinerMediaContract {
+    const val CMD_LOAD_TRACK = "com.hkamori.liner.CMD_LOAD_TRACK"
+    const val CMD_STAGE_QUEUE = "com.hkamori.liner.CMD_STAGE_QUEUE"
+    const val CMD_CLEAR_NEXT = "com.hkamori.liner.CMD_CLEAR_NEXT"
+    const val CMD_SET_REPEAT_MODE = "com.hkamori.liner.CMD_SET_REPEAT_MODE"
+    const val CMD_SET_AUDIO_EFFECTS = "com.hkamori.liner.CMD_SET_AUDIO_EFFECTS"
+    const val CMD_UPDATE_METADATA = "com.hkamori.liner.CMD_UPDATE_METADATA"
+    const val EVT_MEDIA_ACTION = "com.hkamori.liner.EVT_MEDIA_ACTION"
 
-data class PlaybackSnapshot(
-    val hasMediaItem: Boolean,
-    val url: String,
-    val trackId: String,
-    val title: String,
-    val artist: String,
-    val album: String,
-    val coverUrl: String?,
-    val currentTimeSec: Double,
-    val durationSec: Double?,
-    val bufferedEndSec: Double,
-    val paused: Boolean,
-    val readyState: Int,
-    val playbackRate: Float,
-    val pitch: Float,
-)
+    const val KEY_URL = "url"
+    const val KEY_TRACK_ID = "trackId"
+    const val KEY_EXPECTED_CURRENT_TRACK_ID = "expectedCurrentTrackId"
+    const val KEY_REPEAT_MODE = "repeatMode"
+    const val KEY_TITLE = "title"
+    const val KEY_ARTIST = "artist"
+    const val KEY_ALBUM = "album"
+    const val KEY_COVER_URL = "coverUrl"
+    const val KEY_START_POS_MS = "startPositionMs"
+    const val KEY_AUTOPLAY = "autoplay"
 
-object LinerPlaybackBridge {
-    @Volatile
-    var onPlayerEvent: ((PlayerEventPayload) -> Unit)? = null
+    const val KEY_URLS = "urls"
+    const val KEY_TRACK_IDS = "trackIds"
+    const val KEY_TITLES = "titles"
+    const val KEY_ARTISTS = "artists"
+    const val KEY_ALBUMS = "albums"
+    const val KEY_COVER_URLS = "coverUrls"
 
-    @Volatile
-    var onMediaAction: ((action: String, seekTimeSec: Double?) -> Unit)? = null
+    const val KEY_EQ_ENABLED = "eqEnabled"
+    const val KEY_EQ_GAINS = "eqGains"
+    const val KEY_REVERB_ENABLED = "reverbEnabled"
+    const val KEY_REVERB_LEVEL = "reverbLevel"
 
-    @Volatile
-    var serviceInstance: LinerMediaService? = null
-    
-    @Volatile 
-    var lastLoadedTrack: LoadedTrack? = null
-
-    @Volatile 
-    var lastPositionMs: Long = 0L
-
-    @Volatile 
-    var hasLoadedOnce: Boolean = false
-
-    fun emitEvent(event: PlayerEventPayload) {
-        onPlayerEvent?.invoke(event)
-    }
-
-    fun emitAction(action: String, seekTimeSec: Double? = null) {
-        onMediaAction?.invoke(action, seekTimeSec)
-    }
+    const val KEY_ACTION = "action"
+    const val EXTRA_RAW_URL = "liner_raw_url"
 }
 
 @OptIn(UnstableApi::class)
@@ -102,27 +77,25 @@ class LinerMediaService : MediaSessionService() {
     private val audioEffectsProcessor = LinerAudioEffectsProcessor()
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
-    private var currentTrackId: String = ""
-    private var lastUrl: String = ""
-    private var lastTitle: String = ""
-    private var lastArtist: String = ""
-    private var lastAlbum: String = "Liner"
-    private var lastCoverUrl: String? = null
-    private var stagedNextTrack: LoadedTrack? = null
+    private var transientErrorRetries: Int = 0
+    private var consecutiveBgErrorSkips: Int = 0
+    private var pendingErrorRecovery: Runnable? = null
 
-    private val progressTicker = object : Runnable {
-        override fun run() {
-            val p = player
-            if (p != null && p.isPlaying) {
-                emitState("timeupdate", p)
-            }
-            mainHandler.postDelayed(this, 250L)
-        }
+    private fun cancelPendingErrorRecovery() {
+        pendingErrorRecovery?.let { mainHandler.removeCallbacks(it) }
+        pendingErrorRecovery = null
     }
 
     override fun onCreate() {
         super.onCreate()
         LinerMediaStores.init(this)
+
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .build()
+            .apply {
+                setSmallIcon(androidx.media3.session.R.drawable.media3_notification_small_icon)
+            }
+        setMediaNotificationProvider(notificationProvider)
 
         val exoHttpClient = LinerHttpClient.client.newBuilder()
             .addInterceptor { chain ->
@@ -172,68 +145,72 @@ class LinerMediaService : MediaSessionService() {
 
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                when (state) {
-                    Player.STATE_BUFFERING -> emitState("waiting", exo)
-                    Player.STATE_READY -> {
-                        emitState("loadedmetadata", exo)
-                        emitState("durationchange", exo)
-                        emitState("canplay", exo)
-                        if (exo.playWhenReady) emitState("playing", exo)
-                    }
-                    Player.STATE_ENDED -> {
-                        emitState("timeupdate", exo)
-                        emitState("ended", exo)
-                    }
-                    Player.STATE_IDLE -> Unit
+                if (state == Player.STATE_READY) {
+                    cancelPendingErrorRecovery()
+                    transientErrorRetries = 0
+                    consecutiveBgErrorSkips = 0
                 }
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (playWhenReady) {
-                    emitState("play", exo)
-                    if (exo.playbackState == Player.STATE_READY) {
-                        emitState("playing", exo)
-                    }
-                } else {
-                    emitState("pause", exo)
-                }
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) {
-                    emitState("playing", exo)
-                } else if (!exo.playWhenReady && exo.playbackState != Player.STATE_ENDED) {
-                    emitState("pause", exo)
-                }
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int,
-            ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                    emitState("seeked", exo)
-                    emitState("timeupdate", exo)
-                }
-            }
-
-            override fun onPlaybackParametersChanged(params: PlaybackParameters) {
-                emitState("ratechange", exo)
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                LinerPlaybackBridge.emitEvent(
-                    PlayerEventPayload(
-                        type = "error",
-                        currentTimeSec = exo.currentPosition.coerceAtLeast(0L) / 1000.0,
-                        paused = true,
-                        readyState = 0,
-                        networkState = 3,
-                        errorCode = 2,
-                        errorMessage = error.message ?: error.errorCodeName,
-                    ),
-                )
+                cancelPendingErrorRecovery()
+                val failedItemId = exo.currentMediaItem?.mediaId
+                val isDecoderError = error.errorCodeName.contains("DECODER")
+                val isHttpAuthOrGone = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                if (
+                    exo.playWhenReady &&
+                    !isDecoderError &&
+                    !isHttpAuthOrGone &&
+                    transientErrorRetries < 1 &&
+                    failedItemId != null
+                ) {
+                    transientErrorRetries++
+                    val pos = exo.currentPosition.coerceAtLeast(0L)
+                    val retryTask = Runnable {
+                        pendingErrorRecovery = null
+                        val p = player ?: return@Runnable
+                        if (
+                            p.currentMediaItem?.mediaId == failedItemId &&
+                            p.playbackState == Player.STATE_IDLE &&
+                            p.playWhenReady
+                        ) {
+                            p.seekTo(pos)
+                            p.prepare()
+                            p.play()
+                        }
+                    }
+                    pendingErrorRecovery = retryTask
+                    mainHandler.postDelayed(retryTask, 1000L)
+                    return
+                }
+
+                // If WebView is frozen/killed in background and does not reload this failed item within 6s,
+                // advance to the next staged item so playback keeps running instead of stalling permanently.
+                if (
+                    exo.playWhenReady &&
+                    failedItemId != null &&
+                    exo.hasNextMediaItem() &&
+                    consecutiveBgErrorSkips < 2
+                ) {
+                    val skipTask = Runnable {
+                        pendingErrorRecovery = null
+                        val p = player ?: return@Runnable
+                        if (
+                            p.currentMediaItem?.mediaId == failedItemId &&
+                            p.playbackState == Player.STATE_IDLE &&
+                            p.playWhenReady &&
+                            p.hasNextMediaItem()
+                        ) {
+                            consecutiveBgErrorSkips++
+                            transientErrorRetries = 0
+                            p.seekToNextMediaItem()
+                            p.prepare()
+                            p.play()
+                        }
+                    }
+                    pendingErrorRecovery = skipTask
+                    mainHandler.postDelayed(skipTask, 6000L)
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -242,66 +219,24 @@ class LinerMediaService : MediaSessionService() {
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
                 if (!isTransition) return
 
-                val newTrackId = mediaItem.mediaId
-                if (newTrackId.isBlank() || newTrackId == currentTrackId) return
-
-                currentTrackId = newTrackId
-                val promoted = stagedNextTrack?.takeIf { it.trackId == newTrackId }
-                if (promoted != null) {
-                    lastUrl = promoted.url
-                    lastTitle = promoted.title
-                    lastArtist = promoted.artist
-                    lastAlbum = promoted.album
-                    lastCoverUrl = promoted.coverUrl
-                    LinerPlaybackBridge.lastLoadedTrack = promoted
-                    LinerPlaybackBridge.lastPositionMs = 0L
-                    stagedNextTrack = null
+                // Trim already-played items asynchronously so MediaSession finishes broadcasting
+                // the transition reason cleanly before the timeline mutates.
+                val expectedId = mediaItem.mediaId
+                mainHandler.post {
+                    val p = player ?: return@post
+                    if (p.currentMediaItem?.mediaId == expectedId && p.currentMediaItemIndex > 0) {
+                        p.removeMediaItems(0, p.currentMediaItemIndex)
+                    }
                 }
-
-                if (exo.currentMediaItemIndex > 0) {
-                    exo.removeMediaItems(0, exo.currentMediaItemIndex)
-                }
-
-                LinerPlaybackBridge.emitEvent(
-                    PlayerEventPayload(
-                        type = "trackchange",
-                        trackId = newTrackId,
-                        currentTimeSec = 0.0,
-                        durationSec = if (exo.duration != C.TIME_UNSET && exo.duration > 0) exo.duration / 1000.0 else null,
-                        paused = !exo.playWhenReady,
-                        readyState = 4,
-                        networkState = 1,
-                    ),
-                )
             }
         })
 
         val forwardingPlayer = object : ForwardingPlayer(exo) {
-            override fun play() {
-                super.play()
-                LinerPlaybackBridge.emitAction("play")
-            }
-
-            override fun pause() {
-                super.pause()
-                LinerPlaybackBridge.emitAction("pause")
-            }
-
-            override fun seekTo(positionMs: Long) {
-                super.seekTo(positionMs)
-                LinerPlaybackBridge.emitAction("seekto", positionMs.coerceAtLeast(0L) / 1000.0)
-            }
-
-            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-                super.seekTo(mediaItemIndex, positionMs)
-                LinerPlaybackBridge.emitAction("seekto", positionMs.coerceAtLeast(0L) / 1000.0)
-            }
-
             override fun seekToNext() {
                 if (exo.hasNextMediaItem()) {
                     super.seekToNext()
                 } else {
-                    LinerPlaybackBridge.emitAction("next")
+                    broadcastMediaAction("next")
                 }
             }
 
@@ -309,16 +244,24 @@ class LinerMediaService : MediaSessionService() {
                 if (exo.hasNextMediaItem()) {
                     super.seekToNextMediaItem()
                 } else {
-                    LinerPlaybackBridge.emitAction("next")
+                    broadcastMediaAction("next")
                 }
             }
 
             override fun seekToPrevious() {
-                LinerPlaybackBridge.emitAction("prev")
+                if (exo.currentPosition > 3000L) {
+                    exo.seekTo(0L)
+                } else {
+                    broadcastMediaAction("prev")
+                }
             }
 
             override fun seekToPreviousMediaItem() {
-                LinerPlaybackBridge.emitAction("prev")
+                if (exo.currentPosition > 3000L) {
+                    exo.seekTo(0L)
+                } else {
+                    broadcastMediaAction("prev")
+                }
             }
 
             override fun hasNextMediaItem(): Boolean = true
@@ -361,15 +304,158 @@ class LinerMediaService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult {
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(LinerMediaContract.CMD_LOAD_TRACK, Bundle.EMPTY))
+                    .add(SessionCommand(LinerMediaContract.CMD_STAGE_QUEUE, Bundle.EMPTY))
+                    .add(SessionCommand(LinerMediaContract.CMD_CLEAR_NEXT, Bundle.EMPTY))
+                    .add(SessionCommand(LinerMediaContract.CMD_SET_REPEAT_MODE, Bundle.EMPTY))
+                    .add(SessionCommand(LinerMediaContract.CMD_SET_AUDIO_EFFECTS, Bundle.EMPTY))
+                    .add(SessionCommand(LinerMediaContract.CMD_UPDATE_METADATA, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                val exoPlayer = player ?: return Futures.immediateFuture(
+                    SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE),
+                )
+                when (customCommand.customAction) {
+                    LinerMediaContract.CMD_LOAD_TRACK -> {
+                        val url = args.getString(LinerMediaContract.KEY_URL).orEmpty()
+                        val trackId = args.getString(LinerMediaContract.KEY_TRACK_ID).orEmpty()
+                        val title = args.getString(LinerMediaContract.KEY_TITLE).orEmpty()
+                        val artist = args.getString(LinerMediaContract.KEY_ARTIST).orEmpty()
+                        val album = args.getString(LinerMediaContract.KEY_ALBUM) ?: "Liner"
+                        val coverUrl = args.getString(LinerMediaContract.KEY_COVER_URL)
+                        val startPosMs = args.getLong(LinerMediaContract.KEY_START_POS_MS, 0L).coerceAtLeast(0L)
+                        val autoplay = args.getBoolean(LinerMediaContract.KEY_AUTOPLAY, false)
+                        if (url.isNotBlank()) {
+                            cancelPendingErrorRecovery()
+                            transientErrorRetries = 0
+                            consecutiveBgErrorSkips = 0
+                            val item = buildMediaItem(url, trackId, title, artist, album, coverUrl)
+                            exoPlayer.setMediaItem(item, startPosMs)
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = autoplay
+                        }
+                    }
+
+                    LinerMediaContract.CMD_STAGE_QUEUE -> {
+                        if (exoPlayer.mediaItemCount == 0) {
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
+                        val currentId = exoPlayer.currentMediaItem?.mediaId.orEmpty()
+                        val expectedCurrentId = args.getString(LinerMediaContract.KEY_EXPECTED_CURRENT_TRACK_ID).orEmpty()
+                        if (expectedCurrentId.isNotBlank() && expectedCurrentId != currentId) {
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
+                        val urls = args.getStringArrayList(LinerMediaContract.KEY_URLS) ?: arrayListOf()
+                        val trackIds = args.getStringArrayList(LinerMediaContract.KEY_TRACK_IDS) ?: arrayListOf()
+                        val titles = args.getStringArrayList(LinerMediaContract.KEY_TITLES) ?: arrayListOf()
+                        val artists = args.getStringArrayList(LinerMediaContract.KEY_ARTISTS) ?: arrayListOf()
+                        val albums = args.getStringArrayList(LinerMediaContract.KEY_ALBUMS) ?: arrayListOf()
+                        val coverUrls = args.getStringArrayList(LinerMediaContract.KEY_COVER_URLS) ?: arrayListOf()
+
+                        val items = mutableListOf<MediaItem>()
+                        val rawUrls = mutableListOf<String>()
+                        val count = minOf(urls.size, trackIds.size)
+                        for (i in 0 until count) {
+                            val u = urls[i]
+                            val tid = trackIds[i]
+                            if (u.isBlank() || tid.isBlank()) continue
+                            // Guard against duplicating the currently playing item at index 0 unless repeating a single-track queue.
+                            if (i == 0 && tid == currentId && count == 1) continue
+                            val t = titles.getOrNull(i).orEmpty()
+                            val a = artists.getOrNull(i).orEmpty()
+                            val alb = albums.getOrNull(i).orEmpty().ifEmpty { "Liner" }
+                            val cov = coverUrls.getOrNull(i)?.takeIf { it.isNotBlank() }
+                            items.add(buildMediaItem(u, tid, t, a, alb, cov))
+                            rawUrls.add(u)
+                        }
+
+                        // Preserve matching prefix items so ExoPlayer keeps its gapless pre-buffer intact.
+                        val baseIdx = exoPlayer.currentMediaItemIndex + 1
+                        val existingCount = (exoPlayer.mediaItemCount - baseIdx).coerceAtLeast(0)
+                        var commonPrefix = 0
+                        val minLen = minOf(existingCount, items.size)
+                        while (commonPrefix < minLen) {
+                            val existing = exoPlayer.getMediaItemAt(baseIdx + commonPrefix)
+                            val existingUrl = existing.mediaMetadata.extras?.getString(LinerMediaContract.EXTRA_RAW_URL).orEmpty()
+                            if (existing.mediaId == items[commonPrefix].mediaId && existingUrl == rawUrls[commonPrefix]) {
+                                commonPrefix++
+                            } else {
+                                break
+                            }
+                        }
+
+                        val removeFrom = baseIdx + commonPrefix
+                        if (exoPlayer.mediaItemCount > removeFrom) {
+                            exoPlayer.removeMediaItems(removeFrom, exoPlayer.mediaItemCount)
+                        }
+                        if (commonPrefix < items.size) {
+                            exoPlayer.addMediaItems(items.subList(commonPrefix, items.size))
+                        }
+                    }
+
+                    LinerMediaContract.CMD_CLEAR_NEXT -> {
+                        val removeFrom = exoPlayer.currentMediaItemIndex + 1
+                        if (exoPlayer.mediaItemCount > removeFrom) {
+                            exoPlayer.removeMediaItems(removeFrom, exoPlayer.mediaItemCount)
+                        }
+                    }
+
+                    LinerMediaContract.CMD_SET_REPEAT_MODE -> {
+                        val mode = args.getString(LinerMediaContract.KEY_REPEAT_MODE).orEmpty()
+                        exoPlayer.repeatMode = if (mode == "one") Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    }
+
+                    LinerMediaContract.CMD_SET_AUDIO_EFFECTS -> {
+                        val eqEnabled = args.getBoolean(LinerMediaContract.KEY_EQ_ENABLED, false)
+                        val eqGains = args.getFloatArray(LinerMediaContract.KEY_EQ_GAINS) ?: FloatArray(10)
+                        val reverbEnabled = args.getBoolean(LinerMediaContract.KEY_REVERB_ENABLED, false)
+                        val reverbLevel = args.getFloat(LinerMediaContract.KEY_REVERB_LEVEL, 0.35f)
+                        audioEffectsProcessor.updateParams(eqEnabled, eqGains, reverbEnabled, reverbLevel)
+                    }
+
+                    LinerMediaContract.CMD_UPDATE_METADATA -> {
+                        val current = exoPlayer.currentMediaItem
+                        if (current != null) {
+                            val title = args.getString(LinerMediaContract.KEY_TITLE).orEmpty()
+                            val artist = args.getString(LinerMediaContract.KEY_ARTIST).orEmpty()
+                            val album = args.getString(LinerMediaContract.KEY_ALBUM) ?: "Liner"
+                            val coverUrl = args.getString(LinerMediaContract.KEY_COVER_URL)
+                            val rawUrl = current.mediaMetadata.extras?.getString(LinerMediaContract.EXTRA_RAW_URL).orEmpty()
+                            val updated = current.buildUpon()
+                                .setMediaMetadata(buildMetadata(rawUrl, title, artist, album, coverUrl))
+                                .build()
+                            exoPlayer.replaceMediaItem(exoPlayer.currentMediaItemIndex, updated)
+                        }
+                    }
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+        }
+
         val session = MediaSession.Builder(this, forwardingPlayer)
             .setSessionActivity(pendingIntent)
+            .setCallback(callback)
             .build()
         mediaSession = session
         addSession(session)
 
         player = exo
-        LinerPlaybackBridge.serviceInstance = this
-        mainHandler.post(progressTicker)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -377,28 +463,32 @@ class LinerMediaService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val p = player
+        val p = mediaSession?.player
         if (p == null || !p.playWhenReady || p.mediaItemCount == 0 || p.playbackState == Player.STATE_ENDED) {
-            stopSelf()
+            pauseAllPlayersAndStopSelf()
         }
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(progressTicker)
-        player?.let { p ->
-            if (p.playWhenReady) {
-                emitState("pause", p)
-            }
-        }
-        LinerPlaybackBridge.serviceInstance = null
+        cancelPendingErrorRecovery()
         mediaSession?.run {
-            removeSession(this)
             player.release()
             release()
         }
         mediaSession = null
         player = null
         super.onDestroy()
+    }
+
+    private fun broadcastMediaAction(action: String) {
+        val session = mediaSession ?: return
+        val bundle = Bundle().apply {
+            putString(LinerMediaContract.KEY_ACTION, action)
+        }
+        session.broadcastCustomCommand(
+            SessionCommand(LinerMediaContract.EVT_MEDIA_ACTION, Bundle.EMPTY),
+            bundle,
+        )
     }
 
     private fun resolveUri(rawUrl: String): Uri {
@@ -414,11 +504,36 @@ class LinerMediaService : MediaSessionService() {
         return Uri.parse(rawUrl)
     }
 
-    private fun buildMetadata(title: String, artist: String, album: String, coverUrl: String?): MediaMetadata {
+    private fun buildMediaItem(
+        rawUrl: String,
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        coverUrl: String?,
+    ): MediaItem {
+        return MediaItem.Builder()
+            .setMediaId(trackId)
+            .setUri(resolveUri(rawUrl))
+            .setMediaMetadata(buildMetadata(rawUrl, title, artist, album, coverUrl))
+            .build()
+    }
+
+    private fun buildMetadata(
+        rawUrl: String,
+        title: String,
+        artist: String,
+        album: String,
+        coverUrl: String?,
+    ): MediaMetadata {
+        val extras = Bundle().apply {
+            putString(LinerMediaContract.EXTRA_RAW_URL, rawUrl)
+        }
         val b = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album.ifEmpty { "Liner" })
+            .setExtras(extras)
         if (!coverUrl.isNullOrEmpty() && (coverUrl.startsWith("https://") || coverUrl.startsWith("http://"))) {
             b.setArtworkUri(Uri.parse(coverUrl))
         } else if (!coverUrl.isNullOrEmpty() && coverUrl.startsWith("liner-local://")) {
@@ -426,292 +541,4 @@ class LinerMediaService : MediaSessionService() {
         }
         return b.build()
     }
-
-    private fun emitState(type: String, p: ExoPlayer) {
-        val ready = when (p.playbackState) {
-            Player.STATE_READY -> 4
-            Player.STATE_BUFFERING -> 2
-            Player.STATE_ENDED -> 4
-            else -> 0
-        }
-        val durMs = p.duration
-        val durationSec = if (durMs != C.TIME_UNSET && durMs > 0) durMs / 1000.0 else null
-        val isPaused = !p.playWhenReady || p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE
-        LinerPlaybackBridge.emitEvent(
-            PlayerEventPayload(
-                type = type,
-                currentTimeSec = p.currentPosition.coerceAtLeast(0L) / 1000.0,
-                durationSec = durationSec,
-                bufferedEndSec = p.bufferedPosition.coerceAtLeast(0L) / 1000.0,
-                paused = isPaused,
-                readyState = ready,
-                networkState = if (p.playbackState == Player.STATE_BUFFERING) 2 else 1,
-            ),
-        )
-    }
-
-    private fun loadTrackInternal(
-        exo: ExoPlayer,
-        url: String,
-        trackId: String,
-        title: String,
-        artist: String,
-        album: String,
-        coverUrl: String?,
-        startPositionMs: Long,
-        autoplay: Boolean,
-    ) {
-        currentTrackId = trackId
-        lastUrl = url
-        lastTitle = title
-        lastArtist = artist
-        lastAlbum = album
-        lastCoverUrl = coverUrl
-        stagedNextTrack = null
-
-        val uri = resolveUri(url)
-        val meta = buildMetadata(title, artist, album, coverUrl)
-        val item = MediaItem.Builder()
-            .setMediaId(trackId)
-            .setUri(uri)
-            .setMediaMetadata(meta)
-            .build()
-
-        exo.setMediaItem(item, startPositionMs.coerceAtLeast(0L))
-        exo.prepare()
-        exo.playWhenReady = autoplay
-        if (autoplay) {
-            mediaSession?.let { onUpdateNotification(it, true) }
-        }
-    }
-
-    fun loadTrack(
-        url: String,
-        trackId: String,
-        title: String,
-        artist: String,
-        album: String,
-        coverUrl: String?,
-        startPositionMs: Long,
-        autoplay: Boolean,
-    ) {
-        mainHandler.post {
-            val exo = player ?: return@post
-            loadTrackInternal(exo, url, trackId, title, artist, album, coverUrl, startPositionMs, autoplay)
-        }
-    }
-
-    fun playOrReload(
-        fallbackUrl: String?,
-        trackId: String,
-        title: String,
-        artist: String,
-        album: String,
-        coverUrl: String?,
-        fallbackPositionMs: Long,
-    ) {
-        mainHandler.post {
-            val exo = player ?: return@post
-            if (exo.mediaItemCount == 0 && !fallbackUrl.isNullOrBlank()) {
-                loadTrackInternal(
-                    exo,
-                    fallbackUrl,
-                    trackId,
-                    title,
-                    artist,
-                    album,
-                    coverUrl,
-                    fallbackPositionMs,
-                    autoplay = true,
-                )
-                return@post
-            }
-            if (exo.playbackState == Player.STATE_IDLE && exo.currentMediaItem != null) {
-                exo.prepare()
-            } else if (exo.playbackState == Player.STATE_ENDED && exo.currentMediaItem != null) {
-                exo.seekTo(0L)
-            }
-            exo.playWhenReady = true
-            exo.play()
-            mediaSession?.let { onUpdateNotification(it, true) }
-            emitState("play", exo)
-        }
-    }
-
-    fun play() {
-        mainHandler.post {
-            player?.let {
-                if (it.playbackState == Player.STATE_IDLE && it.currentMediaItem != null) {
-                    it.prepare()
-                } else if (it.playbackState == Player.STATE_ENDED && it.currentMediaItem != null) {
-                    it.seekTo(0L)
-                }
-                it.playWhenReady = true
-                it.play()
-                mediaSession?.let { session -> onUpdateNotification(session, true) }
-                emitState("play", it)
-            }
-        }
-    }
-
-    fun pause() {
-        mainHandler.post {
-            player?.let {
-                it.playWhenReady = false
-                it.pause()
-                emitState("pause", it)
-            }
-        }
-    }
-
-    fun stopPlayback() {
-        mainHandler.post {
-            player?.let {
-                it.stop()
-                it.clearMediaItems()
-                emitState("emptied", it)
-            }
-        }
-    }
-
-    fun seekTo(positionMs: Long) {
-        mainHandler.post {
-            player?.seekTo(positionMs.coerceAtLeast(0L))
-        }
-    }
-
-    fun setVolume(volume: Float) {
-        mainHandler.post {
-            player?.volume = volume.coerceIn(0f, 1f)
-        }
-    }
-
-    fun setPlaybackParameters(speed: Float, pitch: Float) {
-        mainHandler.post {
-            val s = speed.coerceIn(0.25f, 4f)
-            val p = pitch.coerceIn(0.25f, 4f)
-            player?.playbackParameters = PlaybackParameters(s, p)
-        }
-    }
-
-    fun setAudioEffects(
-        eqEnabled: Boolean,
-        eqGains: FloatArray,
-        reverbEnabled: Boolean,
-        reverbLevel: Float,
-    ) {
-        audioEffectsProcessor.updateParams(eqEnabled, eqGains, reverbEnabled, reverbLevel)
-    }
-
-    fun updateMetadata(title: String, artist: String, album: String, coverUrl: String?) {
-        mainHandler.post {
-            lastTitle = title
-            lastArtist = artist
-            lastAlbum = album
-            lastCoverUrl = coverUrl
-            val exo = player ?: return@post
-            val current = exo.currentMediaItem ?: return@post
-            val updated = current.buildUpon()
-                .setMediaMetadata(buildMetadata(title, artist, album, coverUrl))
-                .build()
-            exo.replaceMediaItem(exo.currentMediaItemIndex, updated)
-        }
-    }
-    fun setNextTrack(
-        url: String,
-        trackId: String,
-        title: String,
-        artist: String,
-        album: String,
-        coverUrl: String?,
-    ) {
-        mainHandler.post {
-            val exo = player ?: return@post
-            if (exo.mediaItemCount == 0 || trackId == currentTrackId) return@post
-
-            val uri = resolveUri(url)
-            val meta = buildMetadata(title, artist, album, coverUrl)
-            val nextItem = MediaItem.Builder()
-                .setMediaId(trackId)
-                .setUri(uri)
-                .setMediaMetadata(meta)
-                .build()
-
-            val removeFrom = exo.currentMediaItemIndex + 1
-            if (exo.mediaItemCount > removeFrom) {
-                exo.removeMediaItems(removeFrom, exo.mediaItemCount)
-            }
-            exo.addMediaItem(nextItem)
-            stagedNextTrack = LoadedTrack(url, trackId, title, artist, album, coverUrl)
-        }
-    }
-
-    fun clearNextTrack() {
-        mainHandler.post {
-            val exo = player ?: return@post
-            val removeFrom = exo.currentMediaItemIndex + 1
-            if (exo.mediaItemCount > removeFrom) {
-                exo.removeMediaItems(removeFrom, exo.mediaItemCount)
-            }
-            stagedNextTrack = null
-        }
-    }
-
-    fun getPlaybackSnapshot(callback: (PlaybackSnapshot) -> Unit) {
-    mainHandler.post {
-        val exo = player
-        if (exo == null || exo.mediaItemCount == 0) {
-            val cached = LinerPlaybackBridge.lastLoadedTrack
-            callback(
-                PlaybackSnapshot(
-                    hasMediaItem = false,
-                    url = cached?.url.orEmpty(),
-                    trackId = cached?.trackId.orEmpty(),
-                    title = cached?.title.orEmpty(),
-                    artist = cached?.artist.orEmpty(),
-                    album = cached?.album ?: "Liner",
-                    coverUrl = cached?.coverUrl,
-                    currentTimeSec = LinerPlaybackBridge.lastPositionMs / 1000.0,
-                    durationSec = null,
-                    bufferedEndSec = 0.0,
-                    paused = true,
-                    readyState = 0,
-                    playbackRate = 1f,
-                    pitch = 1f,
-                ),
-            )
-            return@post
-        }
-        val ready = when (exo.playbackState) {
-            Player.STATE_READY -> 4
-            Player.STATE_BUFFERING -> 2
-            Player.STATE_ENDED -> 4
-            else -> 0
-        }
-        val durMs = exo.duration
-        val durationSec = if (durMs != C.TIME_UNSET && durMs > 0) durMs / 1000.0 else null
-        val isPaused = !exo.playWhenReady ||
-            exo.playbackState == Player.STATE_ENDED ||
-            exo.playbackState == Player.STATE_IDLE
-        callback(
-            PlaybackSnapshot(
-                hasMediaItem = true,
-                url = lastUrl,
-                trackId = currentTrackId,
-                title = lastTitle,
-                artist = lastArtist,
-                album = lastAlbum,
-                coverUrl = lastCoverUrl,
-                currentTimeSec = exo.currentPosition.coerceAtLeast(0L) / 1000.0,
-                durationSec = durationSec,
-                bufferedEndSec = exo.bufferedPosition.coerceAtLeast(0L) / 1000.0,
-                paused = isPaused,
-                readyState = ready,
-                playbackRate = exo.playbackParameters.speed,
-                pitch = exo.playbackParameters.pitch,
-            ),
-        )
-    }
-    }
 }
-

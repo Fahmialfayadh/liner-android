@@ -17,6 +17,11 @@ export interface LinerPlayerEvent {
     | "emptied"
     | "trackchange";
   trackId?: string;
+  url?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  coverUrl?: string;
   currentTimeSec?: number;
   durationSec?: number;
   bufferedEndSec?: number;
@@ -67,7 +72,19 @@ export interface LinerPlayerPlugin {
     album?: string;
     coverUrl?: string;
   }): Promise<void>;
+  stageQueue(options: {
+    expectedCurrentTrackId?: string;
+    items: Array<{
+      url: string;
+      trackId: string;
+      title?: string;
+      artist?: string;
+      album?: string;
+      coverUrl?: string;
+    }>;
+  }): Promise<void>;
   clearNextTrack(): Promise<void>;
+  setRepeatMode(options: { mode: "off" | "one" }): Promise<void>;
   updateMetadata(options: {
     title: string;
     artist: string;
@@ -169,6 +186,8 @@ export interface LinerPoTokenPlugin {
 export interface LinerSystemPlugin {
   takeDeeplink(): Promise<{ targetJson: string | null }>;
   moveTaskToBack(): Promise<void>;
+  getBatteryOptimizationStatus(): Promise<{ ignoring: boolean }>;
+  requestIgnoreBatteryOptimization(): Promise<{ opened: boolean }>;
   addListener(
     eventName: "deeplink",
     listenerFunc: (event: { targetJson: string }) => void,
@@ -190,7 +209,10 @@ export interface LinerPlaybackSnapshot {
   durationSec?: number;
   bufferedEndSec?: number;
   paused: boolean;
+  playWhenReady?: boolean;
   readyState?: number;
+  playbackState?: number;
+  upcomingCount?: number;
   playbackRate?: number;
   pitch?: number;
 }

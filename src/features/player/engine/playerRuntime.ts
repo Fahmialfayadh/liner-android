@@ -7,6 +7,7 @@ import type { Track } from "@/shared/types";
 import { markLinerStreamFailed } from "@/shared/media/liner/linerPlayback";
 import { isLocalTrackId } from "@/shared/media/local";
 import { isSavedTrack } from "@/shared/media/saved";
+import { toSoundCloudTrackId } from "@/shared/media/soundcloud";
 import { pitchShifter } from "./pitchShifter";
 import { FLAT_EQ, isEqActive } from "./equalizer";
 import { isNativeAudioElement, NativeAudioElement } from "./nativeAudioElement";
@@ -74,6 +75,9 @@ export interface PlayerNerdStats {
 // error recovery tuning (see the audio "error" handler)
 const RECOVERY_HOLD_MS = 3000;
 const WAITING_GRACE_MS = 300; // a buffering hiccup shorter than this never shows // must play this far past a recovery before it may retry again
+const MAX_STAGED_QUEUE_TRACKS = 10;
+const STAGE_RESOLVE_CONCURRENCY = 4;
+const MAX_RESOLVED_STAGE_MEMO = 64;
 
 export class PlayerRuntime {
   private audio: HTMLAudioElement;
@@ -96,6 +100,12 @@ export class PlayerRuntime {
   private preloadingTrackId: string | null = null;
   private preloadingPromise: Promise<void> | null = null;
   private preloadAbortController: AbortController | null = null;
+  private stageAbortController: AbortController | null = null;
+  private pendingStageTracks: Track[] = [];
+  private resolvedStageUrls = new Map<
+    string,
+    { url: string; expiresAtMs: number | null }
+  >();
   private backgroundCacheAbortController: AbortController | null = null;
   private currentSessionExpiresAt: number | null = null;
   private recoveryAttempts = 0;
@@ -127,7 +137,10 @@ export class PlayerRuntime {
   } | null = null;
   public onEnded?: () => void;
   public onError?: (info: { trackId: string; message: string }) => void;
-  public onNativeTrackChange?: (trackId: string) => void;
+  public onNativeTrackChange?: (
+    trackId: string,
+    options?: { paused?: boolean },
+  ) => void;
 
   constructor() {
     if (isAndroidApp()) {
@@ -192,59 +205,324 @@ export class PlayerRuntime {
       }
     });
 
-    this.setupDeviceChangeListener();
-    this.setupMediaSession();
     if (isNativeAudioElement(this.audio)) {
-      void this.reattachNativePlayback();
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") {
+            void this.syncNativePlayback(true);
+          }
+        });
+      }
+    } else {
+      this.setupDeviceChangeListener();
+      this.setupMediaSession();
     }
     log("green", "boot", "player runtime initialized");
   }
 
-  private async reattachNativePlayback(): Promise<void> {
+  public isNativePlayback(): boolean {
+    return isNativeAudioElement(this.audio);
+  }
+
+  public setRepeatMode(mode: "off" | "all" | "one"): void {
     if (!isNativeAudioElement(this.audio)) return;
-    try {
-      const snap = await LinerPlayer.getState();
-      if (!snap.hasMediaItem || !snap.trackId) return;
-      if (this.currentTrackId) return;
-      if (!this.audio.reattachFromNativeState(snap)) return;
+    this.audio.setNativeRepeatMode(mode === "one" ? "one" : "off");
+  }
 
-      this.currentTrackId = snap.trackId;
-      this.attachedTrackId = snap.trackId;
-
-      const store = usePlayerStore.getState();
-      if (store.currentTrack?.id !== snap.trackId) {
-        const idx = store.queue.findIndex((t) => t.id === snap.trackId);
-        if (idx !== -1) {
-          store.setCurrentTrack(store.queue[idx], idx);
-        }
-      }
-      if (typeof snap.currentTimeSec === "number") {
-        store.setPosition(Math.round(snap.currentTimeSec * 1000));
-      }
-      if (typeof snap.durationSec === "number" && snap.durationSec > 0) {
-        store.setDuration(Math.round(snap.durationSec * 1000));
-      }
-      store.setStatus(snap.paused ? "paused" : "playing");
-      this.applyPlaybackRateAndPitch();
-    } catch {
-      // Ignore if native bridge is unavailable (e.g. unit tests)
+  public clearStagedQueue(): void {
+    this.pendingStageTracks = [];
+    this.stageAbortController?.abort();
+    this.stageAbortController = null;
+    if (isNativeAudioElement(this.audio)) {
+      void LinerPlayer.clearNextTrack().catch(() => undefined);
     }
   }
 
-  private async stageNextNativeTrack(track: Track, url: string): Promise<void> {
-    if (!isNativeAudioElement(this.audio) || !url) return;
+  public async syncNativePlayback(
+    fromVisibility: boolean = false,
+  ): Promise<boolean> {
+    if (!isNativeAudioElement(this.audio)) return false;
     try {
-      await LinerPlayer.setNextTrack({
-        url,
-        trackId: track.id,
-        title: track.title,
-        artist: track.artists,
-        album: (track as { albumTitle?: string }).albumTitle || "Liner",
-        coverUrl: track.coverUrl || undefined,
-      });
+      const snap = await LinerPlayer.getState();
+      if (!snap.hasMediaItem || !snap.trackId) return false;
+      if (!fromVisibility && this.currentTrackId) return false;
+
+      const store = usePlayerStore.getState();
+      // Player.STATE_ENDED == 4 in Media3: if ExoPlayer finished its staged queue while WebView was frozen
+      // and the user did NOT pause (playWhenReady is still true), advance immediately upon reopening.
+      const nativePlayWhenReady = snap.playWhenReady ?? !snap.paused;
+      if (snap.playbackState === 4 && nativePlayWhenReady) {
+        this.currentTrackId = snap.trackId;
+        this.attachedTrackId = snap.trackId;
+        this.currentSessionExpiresAt = null;
+        this.attachedFromLiner = false;
+        if (store.currentTrack?.id !== snap.trackId) {
+          if (this.onNativeTrackChange) {
+            this.onNativeTrackChange(snap.trackId, { paused: false });
+          } else {
+            const idx = store.queue.findIndex((t) => t.id === snap.trackId);
+            if (idx !== -1) {
+              store.setCurrentTrack(store.queue[idx], idx);
+            }
+          }
+        }
+        this.onEnded?.();
+        usePlayerStore
+          .getState()
+          .dispatch({ type: "SKIP_NEXT", isAutoEnd: true });
+        return true;
+      }
+
+      if (!this.audio.reattachFromNativeState(snap)) return false;
+
+      this.currentTrackId = snap.trackId;
+      this.attachedTrackId = snap.trackId;
+      this.currentSessionExpiresAt = null;
+      this.attachedFromLiner = false;
+
+      if (store.currentTrack?.id !== snap.trackId) {
+        if (this.onNativeTrackChange) {
+          this.onNativeTrackChange(snap.trackId, { paused: snap.paused });
+        } else {
+          const idx = store.queue.findIndex((t) => t.id === snap.trackId);
+          if (idx !== -1) {
+            store.setCurrentTrack(store.queue[idx], idx);
+          }
+        }
+      }
+      const latestStore = usePlayerStore.getState();
+      if (typeof snap.currentTimeSec === "number") {
+        latestStore.setPosition(Math.round(snap.currentTimeSec * 1000));
+      }
+      if (typeof snap.durationSec === "number" && snap.durationSec > 0) {
+        latestStore.setDuration(Math.round(snap.durationSec * 1000));
+      }
+      latestStore.setStatus(snap.paused ? "paused" : "playing");
+      this.applyPlaybackRateAndPitch();
+
+      if (
+        fromVisibility &&
+        (snap.upcomingCount ?? 0) === 0 &&
+        this.pendingStageTracks.length > 0
+      ) {
+        void this.flushStageQueueTracks();
+      }
+      return true;
     } catch {
-      // Ignore staging failures
+      // Ignore if native bridge is unavailable (e.g. unit tests)
+      return false;
     }
+  }
+
+  public async stageQueueTracks(tracks: Track[]): Promise<void> {
+    this.pendingStageTracks = tracks.slice(0, MAX_STAGED_QUEUE_TRACKS);
+    if (this.pendingStageTracks.length === 0) {
+      this.clearStagedQueue();
+      return;
+    }
+    await this.flushStageQueueTracks();
+  }
+
+  private rememberStagedUrl(
+    trackId: string,
+    url: string,
+    expiresAtMs: number | null,
+  ): void {
+    if (this.resolvedStageUrls.size >= MAX_RESOLVED_STAGE_MEMO) {
+      const oldestKey = this.resolvedStageUrls.keys().next().value;
+      if (oldestKey) this.resolvedStageUrls.delete(oldestKey);
+    }
+    this.resolvedStageUrls.set(trackId, { url, expiresAtMs });
+  }
+
+  private toStagedItem(track: Track, url: string) {
+    return {
+      url,
+      trackId: track.id,
+      title: track.title,
+      artist: track.artists,
+      album: (track as { albumTitle?: string }).albumTitle || "Liner",
+      coverUrl: track.coverUrl || undefined,
+    };
+  }
+
+  private async flushStageQueueTracks(): Promise<void> {
+    if (
+      !isNativeAudioElement(this.audio) ||
+      this.pendingStageTracks.length === 0
+    )
+      return;
+    // Wait until the current track has actually been dispatched to ExoPlayer via load(),
+    // otherwise CMD_LOAD_TRACK's setMediaItem() would wipe out the staged upcoming items.
+    if (!this.currentTrackId || this.attachedTrackId !== this.currentTrackId) {
+      return;
+    }
+
+    const expectedCurrentTrackId = this.currentTrackId;
+    const tracks = [...this.pendingStageTracks];
+
+    this.stageAbortController?.abort();
+    const controller = new AbortController();
+    this.stageAbortController = controller;
+
+    type StagedItem = ReturnType<PlayerRuntime["toStagedItem"]>;
+    type Slot = { status: "pending" | "ready" | "failed"; item?: StagedItem };
+    const slots: Slot[] = tracks.map(() => ({ status: "pending" }));
+    let lastPushedSignature = "";
+
+    const pushContiguousPrefix = () => {
+      if (controller.signal.aborted) return;
+      if (this.currentTrackId !== expectedCurrentTrackId) return;
+      const items: StagedItem[] = [];
+      for (const slot of slots) {
+        if (slot.status === "pending") break;
+        if (slot.status === "ready" && slot.item) {
+          items.push(slot.item);
+        }
+      }
+      if (items.length === 0) return;
+      const sig = items.map((x) => `${x.trackId}:${x.url}`).join("|");
+      if (sig === lastPushedSignature) return;
+      lastPushedSignature = sig;
+      void LinerPlayer.stageQueue({
+        expectedCurrentTrackId,
+        items,
+      }).catch(() => undefined);
+    };
+
+    // Phase 0 (fast path, ~10-20ms): check local / saved / Android disk cache / memoized URLs in parallel
+    await Promise.all(
+      tracks.map(async (track, idx) => {
+        if (controller.signal.aborted || !track) {
+          slots[idx] = { status: "failed" };
+          return;
+        }
+        if (isLocalTrackId(track.id) || isSavedTrack(track.id)) {
+          try {
+            const stream = await resolvePlaybackStream(
+              track,
+              controller.signal,
+            );
+            if (stream?.url) {
+              slots[idx] = {
+                status: "ready",
+                item: this.toStagedItem(track, stream.url),
+              };
+              return;
+            }
+          } catch {}
+          slots[idx] = { status: "failed" };
+          return;
+        }
+
+        const androidCached = await LinerStorage.hasAudioCache({
+          trackId: track.id,
+        }).catch(() => ({ exists: false, byteSize: 0, key: "" }));
+        if (controller.signal.aborted) return;
+        if (androidCached.exists && androidCached.byteSize > 0) {
+          slots[idx] = {
+            status: "ready",
+            item: this.toStagedItem(
+              track,
+              `liner-local://cache-audio/${androidCached.key}`,
+            ),
+          };
+          return;
+        }
+
+        const memo = this.resolvedStageUrls.get(track.id);
+        if (
+          memo &&
+          (memo.expiresAtMs === null || Date.now() < memo.expiresAtMs - 60_000)
+        ) {
+          slots[idx] = {
+            status: "ready",
+            item: this.toStagedItem(track, memo.url),
+          };
+        }
+      }),
+    );
+
+    if (controller.signal.aborted) return;
+    pushContiguousPrefix();
+
+    // Phase 1 (bounded parallel network resolution): resolve remaining uncached tracks quickly
+    // and push contiguous prefix incrementally so even locking the screen 1s after Play stages tracks.
+    const pendingIndices: number[] = [];
+    for (let i = 0; i < slots.length; i++) {
+      if (slots[i].status === "pending") pendingIndices.push(i);
+    }
+    if (pendingIndices.length === 0) return;
+
+    let cursor = 0;
+    const inFlightResolves = new Map<string, Promise<string | null>>();
+    const resolveNetworkTrack = (
+      track: Track,
+      allowBlobPersist: boolean,
+    ): Promise<string | null> => {
+      const existing = inFlightResolves.get(track.id);
+      if (existing) return existing;
+      const run = (async (): Promise<string | null> => {
+        try {
+          const stream = await resolvePlaybackStream(track, controller.signal, {
+            progressive: false,
+          });
+          if (controller.signal.aborted) return null;
+          if (!stream.blob && stream.url) {
+            this.rememberStagedUrl(track.id, stream.url, stream.expiresAtMs);
+            return stream.url;
+          }
+          if (stream.blob && allowBlobPersist) {
+            const bytes = new Uint8Array(await stream.blob.arrayBuffer());
+            if (controller.signal.aborted) return null;
+            const saved = await saveAudioCacheBytesToAndroid(
+              track.id,
+              bytes,
+              stream.mimeType || stream.blob.type || "audio/webm",
+            ).catch(() => ({ key: "", byteSize: 0, ok: false }));
+            if (saved.ok && saved.key) {
+              return `liner-local://cache-audio/${saved.key}`;
+            }
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      })();
+      inFlightResolves.set(track.id, run);
+      return run;
+    };
+
+    const worker = async () => {
+      while (cursor < pendingIndices.length) {
+        if (controller.signal.aborted) return;
+        const idx = pendingIndices[cursor++];
+        const track = tracks[idx];
+        // Avoid downloading full SoundCloud HLS blobs for tracks far down the queue
+        if (idx > 0 && toSoundCloudTrackId(track.id)) {
+          slots[idx] = { status: "failed" };
+          pushContiguousPrefix();
+          continue;
+        }
+        const resolvedUrl = await resolveNetworkTrack(track, idx === 0);
+        if (controller.signal.aborted) return;
+        if (resolvedUrl) {
+          slots[idx] = {
+            status: "ready",
+            item: this.toStagedItem(track, resolvedUrl),
+          };
+        } else {
+          slots[idx] = { status: "failed" };
+        }
+        pushContiguousPrefix();
+      }
+    };
+
+    const workerCount = Math.min(
+      STAGE_RESOLVE_CONCURRENCY,
+      pendingIndices.length,
+    );
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
   }
 
   private async applyOutputDevice(deviceId: string) {
@@ -368,6 +646,7 @@ export class PlayerRuntime {
   // windows' media controls (and apps built on them, like FluentFlyout) read this.
   // "loading" between tracks still reports playing so the session never looks finished.
   private syncMediaSessionState(status: string) {
+    if (isNativeAudioElement(this.audio)) return;
     if (typeof navigator === "undefined" || !("mediaSession" in navigator))
       return;
     try {
@@ -385,6 +664,7 @@ export class PlayerRuntime {
 
   // progress / seek bar in the system controls
   private syncMediaSessionPosition() {
+    if (isNativeAudioElement(this.audio)) return;
     if (typeof navigator === "undefined" || !("mediaSession" in navigator))
       return;
     const ms = navigator.mediaSession as MediaSession & {
@@ -528,10 +808,15 @@ export class PlayerRuntime {
       if (!this.currentTrackId) return;
       if (this.attachedTrackId !== this.currentTrackId) return;
 
-      // Ensure the track truly finished playing (not an empty media load or teardown artefact)
+      // Ensure the track truly finished playing (not an empty media load or teardown artefact).
+      // On Android NativeAudioElement, Media3 STATE_ENDED only fires on a genuine end-of-playlist,
+      // and VBR/Opus headers can differ from decoded length by >1.5s, so trust STATE_ENDED directly.
       const duration = audioEl.duration;
       const currentTime = audioEl.currentTime;
-      if (duration > 0 && currentTime >= Math.max(0, duration - 1.5)) {
+      const isGenuineEnd = isNativeAudioElement(audioEl)
+        ? true
+        : duration > 0 && currentTime >= Math.max(0, duration - 1.5);
+      if (isGenuineEnd) {
         log("cyan", "audio", "ended — skipping to next");
         this.onEnded?.();
         const state = usePlayerStore.getState();
@@ -567,9 +852,11 @@ export class PlayerRuntime {
       if (!trackId || trackId === this.currentTrackId) return;
       this.currentTrackId = trackId;
       this.attachedTrackId = trackId;
+      this.currentSessionExpiresAt = null;
+      this.attachedFromLiner = false;
       this.recoveryAttempts = 0;
       this.recoveryHoldUntilMs = null;
-      this.onNativeTrackChange?.(trackId);
+      this.onNativeTrackChange?.(trackId, { paused: audioEl.paused });
     });
 
     audioEl.addEventListener("error", () => {
@@ -885,14 +1172,6 @@ export class PlayerRuntime {
   public async preloadTrack(track: Track): Promise<void> {
     if (this.currentTrackId === track.id) return;
     if (isLocalTrackId(track.id) || isSavedTrack(track.id)) {
-      if (isNativeAudioElement(this.audio)) {
-        try {
-          const stream = await resolvePlaybackStream(track);
-          if (stream?.url) {
-            await this.stageNextNativeTrack(track, stream.url);
-          }
-        } catch {}
-      }
       return;
     }
     if (this.preloadingTrackId === track.id) return;
@@ -902,10 +1181,6 @@ export class PlayerRuntime {
         trackId: track.id,
       }).catch(() => ({ exists: false, byteSize: 0, key: "" }));
       if (androidCached.exists && androidCached.byteSize > 0) {
-        await this.stageNextNativeTrack(
-          track,
-          `liner-local://cache-audio/${androidCached.key}`,
-        );
         return;
       }
     } else {
@@ -938,18 +1213,10 @@ export class PlayerRuntime {
           ))
         )
           return;
+        // Upgrade this track in ExoPlayer's staged queue to its local cache file
+        // WITHOUT wiping tracks 3..10 (never call single-track setNextTrack here).
         if (isNativeAudioElement(this.audio)) {
-          const androidSaved = await LinerStorage.hasAudioCache({
-            trackId: track.id,
-          }).catch(() => ({ exists: false, byteSize: 0, key: "" }));
-          if (androidSaved.exists && androidSaved.byteSize > 0) {
-            await this.stageNextNativeTrack(
-              track,
-              `liner-local://cache-audio/${androidSaved.key}`,
-            );
-          } else if (stream.url) {
-            await this.stageNextNativeTrack(track, stream.url);
-          }
+          void this.flushStageQueueTracks();
         }
         log(
           "green",
@@ -1112,9 +1379,12 @@ export class PlayerRuntime {
           !isNativeAudioElement(this.audio),
           track.id,
         );
-        this.audio.volume = 0;
+        this.audio.volume = isNativeAudioElement(this.audio)
+          ? usePlayerStore.getState().volume
+          : 0;
         this.audio.load();
         this.applyPlaybackRateAndPitch();
+        void this.flushStageQueueTracks();
 
         const targetPosition =
           this.pendingStartPositionMs > 0
@@ -1161,7 +1431,7 @@ export class PlayerRuntime {
 
       const streamRequestedAtMs = Date.now();
       const stream = await resolvePlaybackStream(track, controller.signal, {
-        progressive: true,
+        progressive: !isNativeAudioElement(this.audio),
       });
       this.ttfbMs = Math.round(performance.now() - this.loadStartTime);
 
@@ -1219,9 +1489,12 @@ export class PlayerRuntime {
       this.attachedFromLiner = Boolean(stream.fromLiner);
       this.releaseActiveStream = stream.release ?? null;
       this.watchFullSource(track.id, stream);
-      this.audio.volume = 0;
+      this.audio.volume = isNativeAudioElement(this.audio)
+        ? usePlayerStore.getState().volume
+        : 0;
       this.audio.load();
       this.applyPlaybackRateAndPitch();
+      void this.flushStageQueueTracks();
 
       const targetPosition =
         this.pendingStartPositionMs > 0
@@ -1336,6 +1609,14 @@ export class PlayerRuntime {
     this.loadAbortController = null;
     usePlayerStore.getState().setStatus("paused");
     log("cyan", "audio", "pause requested (fading out)");
+
+    // On Android native ExoPlayer, never drop volume to 0 on pause — otherwise resuming
+    // directly from lockscreen/Bluetooth media controls plays silently at volume 0.
+    if (isNativeAudioElement(this.audio)) {
+      this.cancelFade();
+      this.audio.pause();
+      return;
+    }
 
     this.fadeVolume(0, 180, () => {
       if (epoch !== this.loadEpoch) return;
