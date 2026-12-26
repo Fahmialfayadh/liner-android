@@ -8,12 +8,15 @@ const mocks = vi.hoisted(() => ({
   seekTo: vi.fn(async () => undefined),
   setVolume: vi.fn(async () => undefined),
   setPlaybackParameters: vi.fn(async () => undefined),
+  setAudioEffects: vi.fn(async () => undefined),
+  setNextTrack: vi.fn(async () => undefined),
+  clearNextTrack: vi.fn(async () => undefined),
+  getState: vi.fn(async () => ({ hasMediaItem: false, paused: true })),
   updateMetadata: vi.fn(async () => undefined),
   addListener: vi.fn(
-    async (
-      _name: string,
-      _cb: (ev: Record<string, unknown>) => void,
-    ) => ({ remove: async () => undefined }),
+    async (_name: string, _cb: (ev: Record<string, unknown>) => void) => ({
+      remove: async () => undefined,
+    }),
   ),
 }));
 
@@ -77,6 +80,60 @@ describe("NativeAudioElement", () => {
     expect(onPause).not.toHaveBeenCalled();
 
     listener?.({ type: "playing", paused: false, currentTimeSec: 1.2 });
+    expect(el.paused).toBe(false);
+  });
+
+  it("reattaches from native playback snapshot without calling load()", () => {
+    const el = new NativeAudioElement();
+    mocks.load.mockClear();
+
+    const attached = el.reattachFromNativeState({
+      hasMediaItem: true,
+      url: "liner-local://cache-audio/0123456789abcdef0123",
+      trackId: "yt:resume",
+      title: "Resumed Track",
+      artist: "Artist",
+      album: "Album",
+      currentTimeSec: 42.5,
+      durationSec: 180,
+      bufferedEndSec: 120,
+      paused: false,
+      readyState: 4,
+    });
+
+    expect(attached).toBe(true);
+    expect(mocks.load).not.toHaveBeenCalled();
+    expect(el.src).toBe("liner-local://cache-audio/0123456789abcdef0123");
+    expect(el.currentTime).toBe(42.5);
+    expect(el.duration).toBe(180);
+    expect(el.paused).toBe(false);
+    expect(el.readyState).toBe(4);
+  });
+
+  it("emits CustomEvent trackchange with detail.trackId", () => {
+    let listener: ((ev: Record<string, unknown>) => void) | undefined;
+    mocks.addListener.mockImplementationOnce(async (_name, cb) => {
+      listener = cb;
+      return { remove: async () => undefined };
+    });
+
+    const el = new NativeAudioElement();
+    let receivedId: string | undefined;
+    el.addEventListener("trackchange", (ev) => {
+      receivedId = (ev as CustomEvent<{ trackId?: string }>).detail?.trackId;
+    });
+
+    listener?.({
+      type: "trackchange",
+      trackId: "yt:next-track",
+      currentTimeSec: 0,
+      durationSec: 200,
+      paused: false,
+    });
+
+    expect(receivedId).toBe("yt:next-track");
+    expect(el.currentTime).toBe(0);
+    expect(el.duration).toBe(200);
     expect(el.paused).toBe(false);
   });
 });

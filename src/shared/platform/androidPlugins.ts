@@ -14,7 +14,9 @@ export interface LinerPlayerEvent {
     | "loadedmetadata"
     | "ended"
     | "error"
-    | "emptied";
+    | "emptied"
+    | "trackchange";
+  trackId?: string;
   currentTimeSec?: number;
   durationSec?: number;
   bufferedEndSec?: number;
@@ -31,6 +33,7 @@ export interface LinerMediaActionEvent {
 }
 
 export interface LinerPlayerPlugin {
+  getState(): Promise<LinerPlaybackSnapshot>;
   load(options: {
     url: string;
     trackId: string;
@@ -56,6 +59,15 @@ export interface LinerPlayerPlugin {
     reverbEnabled: boolean;
     reverbLevel: number;
   }): Promise<void>;
+  setNextTrack(options: {
+    url: string;
+    trackId: string;
+    title?: string;
+    artist?: string;
+    album?: string;
+    coverUrl?: string;
+  }): Promise<void>;
+  clearNextTrack(): Promise<void>;
   updateMetadata(options: {
     title: string;
     artist: string;
@@ -99,7 +111,11 @@ export interface LinerStoragePlugin {
   }): Promise<{ exists: boolean; byteSize: number; key: string }>;
   deleteAudioCache(options: { trackId: string }): Promise<{ ok: boolean }>;
   clearAudioCache(): Promise<{ ok: boolean }>;
-  getAudioCacheStats(): Promise<{ totalBytes: number; count: number; path: string }>;
+  getAudioCacheStats(): Promise<{
+    totalBytes: number;
+    count: number;
+    path: string;
+  }>;
   getCacheStats(): Promise<{
     cacheSize: number;
     httpCacheSize: number;
@@ -119,7 +135,9 @@ export interface LinerStoragePlugin {
   localTracksUsage(): Promise<{ count: number; bytes: number }>;
   savedTracksList(): Promise<{ json: string }>;
   savedTracksSave(options: { json: string }): Promise<{ json: string }>;
-  savedTracksRemove(options: { trackIds: string[] }): Promise<{ count: number }>;
+  savedTracksRemove(options: {
+    trackIds: string[];
+  }): Promise<{ count: number }>;
   savedTracksRemoveAll(): Promise<{ count: number }>;
   savedTracksUsage(): Promise<{
     count: number;
@@ -160,7 +178,22 @@ export interface LinerSystemPlugin {
     listenerFunc: () => void,
   ): Promise<PluginListenerHandle>;
 }
-
+export interface LinerPlaybackSnapshot {
+  hasMediaItem: boolean;
+  url?: string;
+  trackId?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  coverUrl?: string;
+  currentTimeSec?: number;
+  durationSec?: number;
+  bufferedEndSec?: number;
+  paused: boolean;
+  readyState?: number;
+  playbackRate?: number;
+  pitch?: number;
+}
 export const LinerPlayer = registerPlugin<LinerPlayerPlugin>("LinerPlayer");
 export const LinerStorage = registerPlugin<LinerStoragePlugin>("LinerStorage");
 export const LinerPoToken = registerPlugin<LinerPoTokenPlugin>("LinerPoToken");

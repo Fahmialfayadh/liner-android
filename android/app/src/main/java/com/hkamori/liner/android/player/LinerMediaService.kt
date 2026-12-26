@@ -40,6 +40,32 @@ data class PlayerEventPayload(
     val networkState: Int? = null,
     val errorCode: Int? = null,
     val errorMessage: String? = null,
+    val trackId: String? = null,
+)
+data class LoadedTrack(
+    val url: String,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUrl: String?,
+)
+
+data class PlaybackSnapshot(
+    val hasMediaItem: Boolean,
+    val url: String,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUrl: String?,
+    val currentTimeSec: Double,
+    val durationSec: Double?,
+    val bufferedEndSec: Double,
+    val paused: Boolean,
+    val readyState: Int,
+    val playbackRate: Float,
+    val pitch: Float,
 )
 
 object LinerPlaybackBridge {
@@ -51,6 +77,15 @@ object LinerPlaybackBridge {
 
     @Volatile
     var serviceInstance: LinerMediaService? = null
+    
+    @Volatile 
+    var lastLoadedTrack: LoadedTrack? = null
+
+    @Volatile 
+    var lastPositionMs: Long = 0L
+
+    @Volatile 
+    var hasLoadedOnce: Boolean = false
 
     fun emitEvent(event: PlayerEventPayload) {
         onPlayerEvent?.invoke(event)
@@ -68,10 +103,12 @@ class LinerMediaService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var currentTrackId: String = ""
+    private var lastUrl: String = ""
     private var lastTitle: String = ""
     private var lastArtist: String = ""
     private var lastAlbum: String = "Liner"
     private var lastCoverUrl: String? = null
+    private var stagedNextTrack: LoadedTrack? = null
 
     private val progressTicker = object : Runnable {
         override fun run() {
@@ -198,6 +235,45 @@ class LinerMediaService : MediaSessionService() {
                     ),
                 )
             }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (mediaItem == null) return
+                val isTransition = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+                if (!isTransition) return
+
+                val newTrackId = mediaItem.mediaId
+                if (newTrackId.isBlank() || newTrackId == currentTrackId) return
+
+                currentTrackId = newTrackId
+                val promoted = stagedNextTrack?.takeIf { it.trackId == newTrackId }
+                if (promoted != null) {
+                    lastUrl = promoted.url
+                    lastTitle = promoted.title
+                    lastArtist = promoted.artist
+                    lastAlbum = promoted.album
+                    lastCoverUrl = promoted.coverUrl
+                    LinerPlaybackBridge.lastLoadedTrack = promoted
+                    LinerPlaybackBridge.lastPositionMs = 0L
+                    stagedNextTrack = null
+                }
+
+                if (exo.currentMediaItemIndex > 0) {
+                    exo.removeMediaItems(0, exo.currentMediaItemIndex)
+                }
+
+                LinerPlaybackBridge.emitEvent(
+                    PlayerEventPayload(
+                        type = "trackchange",
+                        trackId = newTrackId,
+                        currentTimeSec = 0.0,
+                        durationSec = if (exo.duration != C.TIME_UNSET && exo.duration > 0) exo.duration / 1000.0 else null,
+                        paused = !exo.playWhenReady,
+                        readyState = 4,
+                        networkState = 1,
+                    ),
+                )
+            }
         })
 
         val forwardingPlayer = object : ForwardingPlayer(exo) {
@@ -222,11 +298,19 @@ class LinerMediaService : MediaSessionService() {
             }
 
             override fun seekToNext() {
-                LinerPlaybackBridge.emitAction("next")
+                if (exo.hasNextMediaItem()) {
+                    super.seekToNext()
+                } else {
+                    LinerPlaybackBridge.emitAction("next")
+                }
             }
 
             override fun seekToNextMediaItem() {
-                LinerPlaybackBridge.emitAction("next")
+                if (exo.hasNextMediaItem()) {
+                    super.seekToNextMediaItem()
+                } else {
+                    LinerPlaybackBridge.emitAction("next")
+                }
             }
 
             override fun seekToPrevious() {
@@ -378,10 +462,12 @@ class LinerMediaService : MediaSessionService() {
         autoplay: Boolean,
     ) {
         currentTrackId = trackId
+        lastUrl = url
         lastTitle = title
         lastArtist = artist
         lastAlbum = album
         lastCoverUrl = coverUrl
+        stagedNextTrack = null
 
         val uri = resolveUri(url)
         val meta = buildMetadata(title, artist, album, coverUrl)
@@ -531,4 +617,101 @@ class LinerMediaService : MediaSessionService() {
             exo.replaceMediaItem(exo.currentMediaItemIndex, updated)
         }
     }
+    fun setNextTrack(
+        url: String,
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        coverUrl: String?,
+    ) {
+        mainHandler.post {
+            val exo = player ?: return@post
+            if (exo.mediaItemCount == 0 || trackId == currentTrackId) return@post
+
+            val uri = resolveUri(url)
+            val meta = buildMetadata(title, artist, album, coverUrl)
+            val nextItem = MediaItem.Builder()
+                .setMediaId(trackId)
+                .setUri(uri)
+                .setMediaMetadata(meta)
+                .build()
+
+            val removeFrom = exo.currentMediaItemIndex + 1
+            if (exo.mediaItemCount > removeFrom) {
+                exo.removeMediaItems(removeFrom, exo.mediaItemCount)
+            }
+            exo.addMediaItem(nextItem)
+            stagedNextTrack = LoadedTrack(url, trackId, title, artist, album, coverUrl)
+        }
+    }
+
+    fun clearNextTrack() {
+        mainHandler.post {
+            val exo = player ?: return@post
+            val removeFrom = exo.currentMediaItemIndex + 1
+            if (exo.mediaItemCount > removeFrom) {
+                exo.removeMediaItems(removeFrom, exo.mediaItemCount)
+            }
+            stagedNextTrack = null
+        }
+    }
+
+    fun getPlaybackSnapshot(callback: (PlaybackSnapshot) -> Unit) {
+    mainHandler.post {
+        val exo = player
+        if (exo == null || exo.mediaItemCount == 0) {
+            val cached = LinerPlaybackBridge.lastLoadedTrack
+            callback(
+                PlaybackSnapshot(
+                    hasMediaItem = false,
+                    url = cached?.url.orEmpty(),
+                    trackId = cached?.trackId.orEmpty(),
+                    title = cached?.title.orEmpty(),
+                    artist = cached?.artist.orEmpty(),
+                    album = cached?.album ?: "Liner",
+                    coverUrl = cached?.coverUrl,
+                    currentTimeSec = LinerPlaybackBridge.lastPositionMs / 1000.0,
+                    durationSec = null,
+                    bufferedEndSec = 0.0,
+                    paused = true,
+                    readyState = 0,
+                    playbackRate = 1f,
+                    pitch = 1f,
+                ),
+            )
+            return@post
+        }
+        val ready = when (exo.playbackState) {
+            Player.STATE_READY -> 4
+            Player.STATE_BUFFERING -> 2
+            Player.STATE_ENDED -> 4
+            else -> 0
+        }
+        val durMs = exo.duration
+        val durationSec = if (durMs != C.TIME_UNSET && durMs > 0) durMs / 1000.0 else null
+        val isPaused = !exo.playWhenReady ||
+            exo.playbackState == Player.STATE_ENDED ||
+            exo.playbackState == Player.STATE_IDLE
+        callback(
+            PlaybackSnapshot(
+                hasMediaItem = true,
+                url = lastUrl,
+                trackId = currentTrackId,
+                title = lastTitle,
+                artist = lastArtist,
+                album = lastAlbum,
+                coverUrl = lastCoverUrl,
+                currentTimeSec = exo.currentPosition.coerceAtLeast(0L) / 1000.0,
+                durationSec = durationSec,
+                bufferedEndSec = exo.bufferedPosition.coerceAtLeast(0L) / 1000.0,
+                paused = isPaused,
+                readyState = ready,
+                playbackRate = exo.playbackParameters.speed,
+                pitch = exo.playbackParameters.pitch,
+            ),
+        )
+    }
+    }
 }
+

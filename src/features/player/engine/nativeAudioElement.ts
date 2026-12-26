@@ -1,6 +1,7 @@
 import {
   LinerPlayer,
   type LinerMediaActionEvent,
+  type LinerPlaybackSnapshot,
   type LinerPlayerEvent,
 } from "@/shared/platform/androidPlugins";
 import { usePlayerStore } from "../store/playerStore";
@@ -69,6 +70,22 @@ export class NativeAudioElement extends EventTarget {
     this.listenersAttached = true;
 
     void LinerPlayer.addListener("playerEvent", (ev: LinerPlayerEvent) => {
+      if (ev.type === "trackchange") {
+        if (ev.trackId) {
+          this._meta = { ...this._meta, trackId: ev.trackId };
+          this._currentTime = Math.max(0, ev.currentTimeSec ?? 0);
+          if (typeof ev.durationSec === "number" && ev.durationSec > 0) {
+            this._duration = ev.durationSec;
+          }
+          if (typeof ev.paused === "boolean") {
+            this._paused = ev.paused;
+          }
+          this.dispatchEvent(
+            new CustomEvent("trackchange", { detail: { trackId: ev.trackId } }),
+          );
+        }
+        return;
+      }
       const now = Date.now();
       const guardingPlay =
         this._intent === "play" && now < this._playGuardUntil;
@@ -91,10 +108,17 @@ export class NativeAudioElement extends EventTarget {
           this._currentTime = Math.max(0, ev.currentTimeSec);
         }
       }
-      if (typeof ev.durationSec === "number" && Number.isFinite(ev.durationSec) && ev.durationSec > 0) {
+      if (
+        typeof ev.durationSec === "number" &&
+        Number.isFinite(ev.durationSec) &&
+        ev.durationSec > 0
+      ) {
         this._duration = ev.durationSec;
       }
-      if (typeof ev.bufferedEndSec === "number" && Number.isFinite(ev.bufferedEndSec)) {
+      if (
+        typeof ev.bufferedEndSec === "number" &&
+        Number.isFinite(ev.bufferedEndSec)
+      ) {
         this._bufferedEnd = Math.max(0, ev.bufferedEndSec);
       }
       if (typeof ev.paused === "boolean") {
@@ -106,7 +130,11 @@ export class NativeAudioElement extends EventTarget {
         this._playGuardUntil = 0;
         this._intent = null;
         this._paused = false;
-      } else if (ev.type === "pause" || ev.type === "ended" || ev.type === "error") {
+      } else if (
+        ev.type === "pause" ||
+        ev.type === "ended" ||
+        ev.type === "error"
+      ) {
         this._playGuardUntil = 0;
         this._intent = null;
         this._paused = true;
@@ -126,7 +154,11 @@ export class NativeAudioElement extends EventTarget {
           MEDIA_ERR_DECODE: 3,
           MEDIA_ERR_SRC_NOT_SUPPORTED: 4,
         };
-      } else if (ev.type === "loadedmetadata" || ev.type === "canplay" || ev.type === "playing") {
+      } else if (
+        ev.type === "loadedmetadata" ||
+        ev.type === "canplay" ||
+        ev.type === "playing"
+      ) {
         this._error = null;
       }
       this.dispatchEvent(new Event(ev.type));
@@ -186,6 +218,31 @@ export class NativeAudioElement extends EventTarget {
     reverbLevel: number;
   }): void {
     void LinerPlayer.setAudioEffects(options).catch(() => undefined);
+  }
+
+  public reattachFromNativeState(snap: LinerPlaybackSnapshot): boolean {
+    if (!snap.hasMediaItem || !snap.url) return false;
+    this._src = snap.url;
+    this._loadedForSrc = snap.url;
+    this._error = null;
+    this._currentTime = Math.max(0, snap.currentTimeSec ?? 0);
+    if (typeof snap.durationSec === "number" && snap.durationSec > 0) {
+      this._duration = snap.durationSec;
+    }
+    this._bufferedEnd = Math.max(0, snap.bufferedEndSec ?? 0);
+    this._paused = snap.paused;
+    this._readyState = snap.readyState ?? 4;
+    this._intent = null;
+    this._playGuardUntil = 0;
+    this._seekGuardUntil = 0;
+    this._meta = {
+      trackId: snap.trackId || "",
+      title: snap.title || "",
+      artist: snap.artist || "",
+      album: snap.album || "Liner",
+      coverUrl: snap.coverUrl || "",
+    };
+    return true;
   }
 
   get src(): string {
@@ -352,8 +409,6 @@ export class NativeAudioElement extends EventTarget {
   }
 }
 
-export function isNativeAudioElement(
-  el: unknown,
-): el is NativeAudioElement {
+export function isNativeAudioElement(el: unknown): el is NativeAudioElement {
   return el instanceof NativeAudioElement;
 }

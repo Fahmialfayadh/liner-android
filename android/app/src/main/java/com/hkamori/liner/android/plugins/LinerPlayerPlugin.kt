@@ -11,19 +11,11 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.hkamori.liner.android.player.LinerMediaService
 import com.hkamori.liner.android.player.LinerPlaybackBridge
+import com.hkamori.liner.android.player.LoadedTrack
 import kotlin.math.roundToLong
 
 @CapacitorPlugin(name = "LinerPlayer")
 class LinerPlayerPlugin : Plugin() {
-    private data class LoadedTrack(
-        val url: String,
-        val trackId: String,
-        val title: String,
-        val artist: String,
-        val album: String,
-        val coverUrl: String?,
-    )
-
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var pendingVolume: Float = 1f
@@ -33,19 +25,17 @@ class LinerPlayerPlugin : Plugin() {
     @Volatile private var pendingEqGains: FloatArray = FloatArray(10)
     @Volatile private var pendingReverbEnabled: Boolean = false
     @Volatile private var pendingReverbLevel: Float = 0.35f
-    @Volatile private var lastLoadedTrack: LoadedTrack? = null
-    @Volatile private var lastPositionMs: Long = 0L
-    @Volatile private var hasLoadedOnce: Boolean = false
 
     override fun load() {
         super.load()
         LinerPlaybackBridge.onPlayerEvent = { ev ->
             ev.currentTimeSec?.let { sec ->
                 if (!sec.isNaN() && sec >= 0.0) {
-                    lastPositionMs = (sec * 1000.0).roundToLong()
+                    LinerPlaybackBridge.lastPositionMs = (sec * 1000.0).roundToLong()
                 }
             }
             val obj = JSObject().put("type", ev.type)
+            ev.trackId?.let { obj.put("trackId", it) }
             ev.currentTimeSec?.let { obj.put("currentTimeSec", it) }
             ev.durationSec?.let { obj.put("durationSec", it) }
             ev.bufferedEndSec?.let { obj.put("bufferedEndSec", it) }
@@ -110,6 +100,33 @@ class LinerPlayerPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getState(call: PluginCall) {
+        val svc = LinerPlaybackBridge.serviceInstance
+        if (svc == null) {
+            val out = JSObject().put("hasMediaItem", false).put("paused", true)
+            call.resolve(out)
+            return
+        }
+        svc.getPlaybackSnapshot { snap ->
+            val out = JSObject()
+                .put("hasMediaItem", snap.hasMediaItem)
+                .put("url", snap.url)
+                .put("trackId", snap.trackId)
+                .put("title", snap.title)
+                .put("artist", snap.artist)
+                .put("album", snap.album)
+                .put("currentTimeSec", snap.currentTimeSec)
+                .put("bufferedEndSec", snap.bufferedEndSec)
+                .put("paused", snap.paused)
+                .put("readyState", snap.readyState)
+                .put("playbackRate", snap.playbackRate.toDouble())
+                .put("pitch", snap.pitch.toDouble())
+            snap.coverUrl?.let { out.put("coverUrl", it) }
+            snap.durationSec?.let { out.put("durationSec", it) }
+            call.resolve(out)
+        }
+    }
+    @PluginMethod
     fun load(call: PluginCall) {
         val url = call.getString("url").orEmpty()
         val trackId = call.getString("trackId").orEmpty()
@@ -123,9 +140,9 @@ class LinerPlayerPlugin : Plugin() {
         val autoplay = call.getBoolean("autoplay") ?: false
 
         if (url.isNotBlank()) {
-            hasLoadedOnce = true
-            lastLoadedTrack = LoadedTrack(url, trackId, title, artist, album, coverUrl)
-            lastPositionMs = startMs
+            LinerPlaybackBridge.hasLoadedOnce = true
+            LinerPlaybackBridge.lastLoadedTrack = LoadedTrack(url, trackId, title, artist, album, coverUrl)
+            LinerPlaybackBridge.lastPositionMs = startMs
             withStartedService { svc ->
                 svc.setVolume(pendingVolume)
                 svc.setPlaybackParameters(pendingSpeed, pendingPitch)
@@ -143,9 +160,9 @@ class LinerPlayerPlugin : Plugin() {
 
     @PluginMethod
     fun play(call: PluginCall) {
-        if (hasLoadedOnce) {
-            val track = lastLoadedTrack
-            val resumePos = lastPositionMs
+        if (LinerPlaybackBridge.hasLoadedOnce || LinerPlaybackBridge.serviceInstance != null) {
+            val track = LinerPlaybackBridge.lastLoadedTrack
+            val resumePos = LinerPlaybackBridge.lastPositionMs
             withStartedService { svc ->
                 if (track != null) {
                     svc.playOrReload(
@@ -173,8 +190,8 @@ class LinerPlayerPlugin : Plugin() {
 
     @PluginMethod
     fun stop(call: PluginCall) {
-        lastLoadedTrack = null
-        lastPositionMs = 0L
+        LinerPlaybackBridge.lastLoadedTrack = null
+        LinerPlaybackBridge.lastPositionMs = 0L
         LinerPlaybackBridge.serviceInstance?.stopPlayback()
         call.resolve()
     }
@@ -183,8 +200,35 @@ class LinerPlayerPlugin : Plugin() {
     fun seekTo(call: PluginCall) {
         val raw = call.data.optDouble("positionMs", 0.0)
         val posMs = if (raw.isNaN() || raw < 0.0) 0L else raw.roundToLong()
-        lastPositionMs = posMs
+        LinerPlaybackBridge.lastPositionMs = posMs
         LinerPlaybackBridge.serviceInstance?.seekTo(posMs)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun setNextTrack(call: PluginCall) {
+        val url = call.getString("url").orEmpty()
+        val trackId = call.getString("trackId").orEmpty()
+        val title = call.getString("title").orEmpty()
+        val artist = call.getString("artist").orEmpty()
+        val album = call.getString("album") ?: "Liner"
+        val coverUrl = call.getString("coverUrl")
+        if (url.isNotBlank() && trackId.isNotBlank()) {
+            LinerPlaybackBridge.serviceInstance?.setNextTrack(
+                url,
+                trackId,
+                title,
+                artist,
+                album,
+                coverUrl,
+            )
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun clearNextTrack(call: PluginCall) {
+        LinerPlaybackBridge.serviceInstance?.clearNextTrack()
         call.resolve()
     }
 
