@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { More2Fill, RepeatFill } from "@mingcute/react";
+import { DotsVerticalFill, More2Fill, RepeatFill } from "@mingcute/react";
 import DropdownMenu from "@/shared/ui/DropdownMenu";
 import type { DropdownMenuItem } from "@/shared/ui/DropdownMenu";
 import { useTranslation } from "@/languages";
@@ -73,6 +73,7 @@ function SongCard({
   onNavigate,
   compact = false,
   icon,
+  showReorderHandle,
   onGrabStart,
   highlight,
   hideArtists = false,
@@ -141,9 +142,17 @@ function SongCard({
           clearTimeout(clickTimerRef.current);
           clickTimerRef.current = null;
         }
-        if (e.clientY <= 32) return;
         if (!onGrabStart) return;
         const target = e.target as HTMLElement;
+        // touch/pen: only the handle starts a drag, so scrolling the list and
+        // tapping a row stay out of the way; mouse keeps whole-row drag
+        if (
+          showReorderHandle &&
+          e.pointerType !== "mouse" &&
+          !target.closest("[data-drag-handle]")
+        ) {
+          return;
+        }
         if (
           target.closest("button") ||
           target.closest("a") ||
@@ -299,6 +308,15 @@ function SongCard({
           />
         )}
         {trailingAction}
+        {showReorderHandle && (
+          <div
+            data-drag-handle
+            aria-hidden="true"
+            className="flex h-[40px] w-[36px] touch-none cursor-grab items-center justify-center text-text-tertiary active:cursor-grabbing"
+          >
+            <DotsVerticalFill size={20} />
+          </div>
+        )}
       </div>
     </div>
   );

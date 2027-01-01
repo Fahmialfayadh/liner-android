@@ -50,6 +50,110 @@ function getQueueScrollTarget(container: HTMLDivElement, currentIndex: number) {
   );
 }
 
+// memoized so a drag (which updates pointer position every frame) only
+// re-renders the rows whose shift/visibility actually changed, not all rows
+const QueueRow = memo(function QueueRow({
+  item,
+  index,
+  isCurrent,
+  isThisDragged,
+  hidden,
+  shiftY,
+  transition,
+  canRemove,
+  canGrab,
+  coverUrl,
+  queue,
+  playbackContext,
+  playbackContextCover,
+  onRemove,
+  onGrab,
+}: {
+  item: any;
+  index: number;
+  isCurrent: boolean;
+  isThisDragged: boolean;
+  hidden: boolean;
+  shiftY: number;
+  transition: string | undefined;
+  canRemove: boolean;
+  canGrab: boolean;
+  coverUrl: string;
+  queue: any[];
+  playbackContext: any;
+  playbackContextCover: any;
+  onRemove: (index: number, id: string) => void;
+  onGrab: (
+    index: number,
+    item: any,
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => void;
+}) {
+  const handleRemove = useCallback(() => {
+    onRemove(index, item.id);
+  }, [index, item.id, onRemove]);
+
+  const handleGrab = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      onGrab(index, item, e);
+    },
+    [index, item, onGrab],
+  );
+
+  const handlePlay = useCallback(() => {
+    if (typeof window !== "undefined" && window.__linerWasDragging) return;
+    void playerEngine.playTrack(
+      item,
+      queue,
+      playbackContext,
+      playbackContextCover,
+      index,
+      true,
+    );
+  }, [item, queue, playbackContext, playbackContextCover, index]);
+
+  return (
+    <div
+      style={{
+        position: "absolute",
+        top: `${index * QUEUE_ITEM_HEIGHT}px`,
+        left: 0,
+        width: "100%",
+        height: `${QUEUE_ITEM_HEIGHT}px`,
+        transform: hidden
+          ? "translateX(-6px) scale(0.98)"
+          : shiftY
+            ? `translateY(${shiftY}px)`
+            : undefined,
+        filter: hidden ? "blur(4px)" : undefined,
+        transition,
+        opacity: isThisDragged || hidden ? 0 : 1,
+        zIndex: 1,
+      }}
+      className="px-0 py-[2px]"
+    >
+      <SongCardWithMenu
+        id={item.id}
+        title={item.title}
+        artists={item.artists}
+        artistId={item.artistId}
+        artistList={item.artistList}
+        explicit={item.explicit}
+        durationMs={item.durationMs}
+        coverUrl={coverUrl}
+        showReorderHandle
+        onRemoveFromQueue={canRemove ? handleRemove : undefined}
+        onGrabStart={canGrab ? handleGrab : undefined}
+        className={`p-[8px] rounded-item transition-colors duration-150 ${
+          isCurrent ? "bg-fill" : "bg-transparent hover:bg-fill-subtle"
+        }`}
+        imageShape="square"
+        onPlay={handlePlay}
+      />
+    </div>
+  );
+});
+
 const QueueList = memo(function QueueList({
   queue,
   queueLimit,
@@ -225,68 +329,26 @@ const QueueList = memo(function QueueList({
           transition = `transform ${REMOVE_SHIFT_MS}ms ${CALM_EASE} ${REMOVE_SHIFT_DELAY_MS}ms`;
 
         return (
-          <div
+          <QueueRow
             key={rowKeys[index]}
-            style={{
-              position: "absolute",
-              top: `${index * QUEUE_ITEM_HEIGHT}px`,
-              left: 0,
-              width: "100%",
-              height: `${QUEUE_ITEM_HEIGHT}px`,
-              transform: hidden
-                ? "translateX(-6px) scale(0.98)"
-                : shiftY
-                  ? `translateY(${shiftY}px)`
-                  : undefined,
-              filter: hidden ? "blur(4px)" : undefined,
-              transition,
-              opacity: isThisDragged || hidden ? 0 : 1,
-              zIndex: 1,
-            }}
-            className="px-0 py-[2px]"
-          >
-            <SongCardWithMenu
-              id={item.id}
-              title={item.title}
-              artists={item.artists}
-              artistId={item.artistId}
-              artistList={item.artistList}
-              explicit={item.explicit}
-              durationMs={item.durationMs}
-              coverUrl={
-                item.coverUrl ??
-                (item as { cover_url?: string }).cover_url ??
-                ""
-              }
-              showReorderHandle
-              onRemoveFromQueue={
-                index <= currentIndex || removingIndex !== null
-                  ? undefined
-                  : () => handleRemove(index, item.id)
-              }
-              onGrabStart={
-                !isDragging && removingIndex === null
-                  ? (e) => handleCardGrab(index, item, e)
-                  : undefined
-              }
-              className={`p-[8px] rounded-item transition-colors duration-150 ${
-                isCurrent ? "bg-fill" : "bg-transparent hover:bg-fill-subtle"
-              }`}
-              imageShape="square"
-              onPlay={() => {
-                if (typeof window !== "undefined" && window.__linerWasDragging)
-                  return;
-                void playerEngine.playTrack(
-                  item,
-                  queue,
-                  playbackContext,
-                  playbackContextCover,
-                  index,
-                  true,
-                );
-              }}
-            />
-          </div>
+            item={item}
+            index={index}
+            isCurrent={isCurrent}
+            isThisDragged={isThisDragged}
+            hidden={hidden}
+            shiftY={shiftY}
+            transition={transition}
+            canRemove={!(index <= currentIndex || removingIndex !== null)}
+            canGrab={!isDragging && removingIndex === null}
+            coverUrl={
+              item.coverUrl ?? (item as { cover_url?: string }).cover_url ?? ""
+            }
+            queue={queue}
+            playbackContext={playbackContext}
+            playbackContextCover={playbackContextCover}
+            onRemove={handleRemove}
+            onGrab={handleCardGrab}
+          />
         );
       })}
 

@@ -39,6 +39,66 @@ afterEach(() => {
   host = null;
 });
 
+describe("SongCard reorder handle", () => {
+  function renderCard(onGrabStart: () => void, showReorderHandle = true) {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() =>
+      root!.render(
+        <SongCard
+          title="Song"
+          artists="Artist"
+          coverUrl=""
+          showReorderHandle={showReorderHandle}
+          onGrabStart={onGrabStart}
+        />,
+      ),
+    );
+  }
+
+  function pointerDownOn(el: Element, pointerType: string) {
+    const ev = new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 120,
+      clientY: 120,
+    });
+    Object.defineProperty(ev, "pointerType", { value: pointerType });
+    act(() => {
+      el.dispatchEvent(ev);
+    });
+  }
+
+  it("renders a touch-none handle only when asked", () => {
+    renderCard(() => true);
+    const handle = host!.querySelector("[data-drag-handle]");
+    expect(handle).not.toBeNull();
+    expect(handle!.className).toContain("touch-none");
+  });
+
+  it("does not render the handle by default", () => {
+    renderCard(() => true, false);
+    expect(host!.querySelector("[data-drag-handle]")).toBeNull();
+  });
+
+  it("starts a touch drag from the handle, not from the row", () => {
+    const onGrabStart = vi.fn();
+    renderCard(onGrabStart);
+    pointerDownOn(host!.querySelector("h3")!, "touch");
+    expect(onGrabStart).not.toHaveBeenCalled();
+    pointerDownOn(host!.querySelector("[data-drag-handle]")!, "touch");
+    expect(onGrabStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps whole-row drag for mouse pointers", () => {
+    const onGrabStart = vi.fn();
+    renderCard(onGrabStart);
+    pointerDownOn(host!.querySelector("h3")!, "mouse");
+    expect(onGrabStart).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("SongCard source badge", () => {
   it("shows the SoundCloud icon only when a list asks for it", () => {
     expect(badgeShown({ id: "sc:2116580628", showSource: true })).toBe(true);

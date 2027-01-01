@@ -166,13 +166,34 @@ export function useListReorder<T>({
       const width = cardRect.width;
 
       let hasActivated = false;
+      let moveFrame: number | null = null;
+
+      // pointermove can fire faster than the display (touch especially):
+      // keep the latest position in a ref and apply it once per frame, so
+      // the dragged card tracks the finger without re-rendering per event
+      const flushMove = () => {
+        moveFrame = null;
+        if (!isDraggingRef.current) return;
+        const { x, y } = pointerPosRef.current;
+        setPointerPos({ x, y });
+        const nextDrop = calculateDropIndex(y, dropIndexRef.current);
+        if (nextDrop !== dropIndexRef.current) {
+          dropIndexRef.current = nextDrop;
+          setDropIndex(nextDrop);
+        }
+      };
 
       const onPointerMove = (moveEvent: PointerEvent) => {
-        const currentX = moveEvent.clientX;
-        const currentY = moveEvent.clientY;
+        pointerPosRef.current = {
+          x: moveEvent.clientX,
+          y: moveEvent.clientY,
+        };
 
         if (!hasActivated) {
-          const dist = Math.hypot(currentX - startX, currentY - startY);
+          const dist = Math.hypot(
+            moveEvent.clientX - startX,
+            moveEvent.clientY - startY,
+          );
           if (dist < 6) return;
 
           hasActivated = true;
@@ -191,20 +212,25 @@ export function useListReorder<T>({
           setDraggedItem(item);
           setGrabOffset({ x: offsetX, y: offsetY });
           setItemWidth(width);
+          setPointerPos({
+            x: moveEvent.clientX,
+            y: moveEvent.clientY,
+          });
 
           document.body.style.cursor = "grabbing";
           document.body.style.userSelect = "none";
 
+          if (moveEvent.pointerType !== "mouse") {
+            try {
+              navigator.vibrate?.(10);
+            } catch {}
+          }
+
           startAutoScroll();
         }
 
-        pointerPosRef.current = { x: currentX, y: currentY };
-        setPointerPos({ x: currentX, y: currentY });
-
-        const nextDrop = calculateDropIndex(currentY, dropIndexRef.current);
-        if (nextDrop !== dropIndexRef.current) {
-          dropIndexRef.current = nextDrop;
-          setDropIndex(nextDrop);
+        if (moveFrame === null) {
+          moveFrame = requestAnimationFrame(flushMove);
         }
       };
 
@@ -213,6 +239,11 @@ export function useListReorder<T>({
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
 
+        if (moveFrame !== null) {
+          cancelAnimationFrame(moveFrame);
+          moveFrame = null;
+        }
+
         stopAutoScroll();
 
         document.body.style.cursor = "";
@@ -220,7 +251,13 @@ export function useListReorder<T>({
 
         if (hasActivated) {
           const from = dragIndexRef.current;
-          const to = dropIndexRef.current;
+          // the last move may not have flushed a frame yet: settle the
+          // drop index from the final finger position before committing
+          const to = calculateDropIndex(
+            pointerPosRef.current.y,
+            dropIndexRef.current,
+          );
+          dropIndexRef.current = to;
           const moving = draggedItemRef.current;
 
           if (from !== null && to !== null && from !== to && moving !== null) {
