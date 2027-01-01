@@ -128,6 +128,8 @@ export async function clearSearchAndQueryCache(): Promise<void> {
           key.startsWith("liner:query:") ||
           key.startsWith("liner_search_") ||
           key.startsWith("search-cache") ||
+          key.startsWith("liner_playlist_detail_v1:") ||
+          key.startsWith("liner_collection_detail_v1:") ||
           key === "liner_search_history")
       ) {
         keysToRemove.push(key);
@@ -159,6 +161,8 @@ export async function clearApplicationCacheSafely(): Promise<void> {
       if (key && !PRESERVED_STORAGE_KEYS.has(key)) {
         if (
           key.startsWith("liner:") ||
+          key.startsWith("liner_playlist_detail_v1:") ||
+          key.startsWith("liner_collection_detail_v1:") ||
           key.startsWith("lyrics-storage") ||
           key === "player-temp"
         ) {
@@ -306,6 +310,8 @@ export async function getStorageAnalytics(): Promise<StorageAnalytics> {
         k.startsWith("liner:query:") ||
         k.startsWith("liner_search_") ||
         k.startsWith("search-cache") ||
+        k.startsWith("liner_playlist_detail_v1:") ||
+        k.startsWith("liner_collection_detail_v1:") ||
         k === "liner_search_history"
       ) {
         metadataBytes += size;
@@ -533,6 +539,8 @@ export async function clearStorageCategories(
             k.startsWith("liner:query:") ||
             k.startsWith("liner_search_") ||
             k.startsWith("search-cache") ||
+            k.startsWith("liner_playlist_detail_v1:") ||
+            k.startsWith("liner_collection_detail_v1:") ||
             k === "liner_search_history")
         ) {
           toRemove.push(k);

@@ -443,6 +443,10 @@ export default function AppFrame({ children }: AppFrameProps) {
 
   const openRightPanel = useCallback(() => setQueuePopupOpen(true), []);
   const closeRightPanel = useCallback(() => setQueuePopupOpen(false), []);
+  const openQueueFromFullscreen = useCallback(() => {
+    setFullscreenPlayerOpen(false);
+    setQueuePopupOpen(true);
+  }, [setFullscreenPlayerOpen]);
 
   const isBackNavigableRoute =
     pathname === "/artist" ||
@@ -1190,6 +1194,7 @@ export default function AppFrame({ children }: AppFrameProps) {
           >
             <FullscreenPlayer
               onClose={closeFullscreenPlayer}
+              onQueueOpen={openQueueFromFullscreen}
               effectsReady={fullscreenEffectsReady}
             />
           </motion.div>

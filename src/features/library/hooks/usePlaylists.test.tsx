@@ -99,6 +99,7 @@ describe("usePlaylist", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     vi.clearAllMocks();
+    localStorage.clear();
     queryCache.delete("playlist:detail:pl1");
     queryCache.delete("playlist:etag:pl1");
     result = undefined;
@@ -183,6 +184,48 @@ describe("usePlaylist", () => {
       etag: '"pl-pl1-3"',
     });
     expect(result?.data?.tracks).toHaveLength(3);
+  });
+
+  it("opens the saved copy when the network is gone, after the in-memory cache is cleared", async () => {
+    (api.readUserPlaylist as any).mockResolvedValue(read(3, 3, '"pl-pl1-3"'));
+    act(() => root.render(<Probe id="pl1" />));
+    await flush();
+    expect(result?.data?.tracks).toHaveLength(3);
+    act(() => root.unmount());
+
+    // restart: in-memory cache gone, network unreachable
+    queryCache.delete("playlist:detail:pl1");
+    queryCache.delete("playlist:etag:pl1");
+    vi.clearAllMocks();
+    (api.readUserPlaylist as any).mockRejectedValue(new Error("offline"));
+    root = createRoot(container);
+    act(() => root.render(<Probe id="pl1" />));
+
+    expect(result?.isLoading).toBe(false);
+    expect(result?.data?.tracks).toHaveLength(3);
+    await flush();
+
+    expect(result?.data?.title).toBe("Big");
+    expect(result?.data?.tracks).toHaveLength(3);
+  });
+
+  it("does not show another account's saved copy offline", async () => {
+    localStorage.setItem(
+      "liner_playlist_detail_v1:pl1",
+      JSON.stringify({
+        userId: "someone-else",
+        detail: {
+          id: "pl1",
+          title: "Theirs",
+          tracks: [{ id: "t1" }],
+        },
+      }),
+    );
+    (api.readUserPlaylist as any).mockReturnValue(new Promise(() => undefined));
+    act(() => root.render(<Probe id="pl1" />));
+
+    expect(result?.data).toBeNull();
+    expect(result?.isLoading).toBe(true);
   });
 });
 

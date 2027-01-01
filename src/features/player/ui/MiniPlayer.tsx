@@ -551,6 +551,17 @@ function MiniPlayer({
         >
           <button
             type="button"
+            aria-label={t("player.queue")}
+            title={t("player.queue")}
+            className="flex h-9 w-9 items-center justify-center rounded-full border-0 bg-transparent text-text-primary cursor-pointer"
+            onClick={() => {
+              onQueueToggle?.();
+            }}
+          >
+            <Sidebar size={18} weight="Outline" />
+          </button>
+          <button
+            type="button"
             aria-label={isPlaying ? "Pause" : "Play"}
             className="flex h-10 w-10 items-center justify-center rounded-full border-0 bg-transparent text-text-primary cursor-pointer"
             onClick={() => {

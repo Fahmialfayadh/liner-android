@@ -59,6 +59,8 @@ Settings and small state, as zustand `persist` stores or plain keys.
 | `liner_library_view_mode`                                             | Grid or list in the library                                                                              |
 | `liner_locale`, `theme`                                               | Language and theme                                                                                       |
 | `liner_lyrics_*`, `liner:artist:*`, `liner:search:*`, `liner:query:*` | Small caches                                                                                             |
+| `liner_playlist_detail_v1:<id>`                                       | Last fetched library playlist page, so it opens offline after a restart                                  |
+| `liner_collection_detail_v1:<type>:<id>`                              | Last fetched public playlist/album page, so it opens offline after a restart                             |
 
 `liner_auth_session` and `liner_youtube_tv_session` are legacy keys. They are moved
 into the encrypted files above on first launch and then removed.
@@ -68,7 +70,9 @@ into the encrypted files above on first launch and then removed.
 - **CacheStorage** and the service worker folder hold cover images.
 - **HTTP cache** (`Cache`, `Code Cache`) is Chromium's own.
 - In-memory only: `queryCache` (album and playlist pages, stale after 5 minutes,
-  dropped after 30) and the lyrics LRU.
+  dropped after 30) and the lyrics LRU. The last fetched library playlist and public
+  collection page are also saved in localStorage (keys above); a failed revalidation
+  keeps the saved copy, so those pages open offline after a restart.
 
 ## What "Clear cache" removes
 
@@ -80,7 +84,7 @@ into the encrypted files above on first launch and then removed.
 | Audio    | `audio` and `tracks` stores, then **every** `*.indexeddb.blob` folder and `blob_storage`; with all categories selected, the whole IndexedDB |
 | Covers   | CacheStorage and the service worker folder                                                                                                  |
 | Lyrics   | `lyrics` store, `liner_lyrics_*` keys and the lyrics session                                                                                |
-| Metadata | `artists` store, `queryCache`, search caches and search history                                                                             |
+| Metadata | `artists` store, `queryCache`, search caches, search history and the saved playlist/collection pages in localStorage                        |
 | Any      | Chromium's HTTP cache                                                                                                                       |
 
 Never removed: the sign-in sessions, `liner_locale`, `theme`, settings stores and

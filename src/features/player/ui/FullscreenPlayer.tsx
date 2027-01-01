@@ -13,7 +13,7 @@ import { SpeedPitchPicker } from "./SpeedPitchPicker";
 import { EqualizerPicker } from "./EqualizerPicker";
 import { isEqActive, FLAT_EQ } from "../engine/equalizer";
 import { DownLine, CloseLine } from "@mingcute/react";
-import { PlaybackSpeed, Tuning2 } from "@solar-icons/react";
+import { PlaybackSpeed, Sidebar, Tuning2 } from "@solar-icons/react";
 import { preloadCoverArt, useCoverSrc } from "@/features/covers";
 import KawarpWrapper from "./KawarpWrapper";
 import { CanvasLyricsView } from "./CanvasLyricsView";
@@ -26,11 +26,13 @@ const KAWARP_FADE_IN_MS = 600;
 export interface FullscreenPlayerProps {
   effectsReady?: boolean;
   onClose: () => void;
+  onQueueOpen?: () => void;
 }
 
 export function FullscreenPlayer({
   effectsReady = true,
   onClose,
+  onQueueOpen,
 }: FullscreenPlayerProps) {
   const { t } = useTranslation();
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -193,6 +195,20 @@ export function FullscreenPlayer({
               </div>
             )}
             <div className="flex items-center gap-1.5">
+              {onQueueOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSpeedOpen(false);
+                    setMobileEqOpen(false);
+                    onQueueOpen();
+                  }}
+                  aria-label={t("player.queue")}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border-0 bg-white/10 text-white cursor-pointer"
+                >
+                  <Sidebar size={19} weight="Outline" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

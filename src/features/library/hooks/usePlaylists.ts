@@ -107,6 +107,50 @@ function forgetSavedList() {
   }
 }
 
+const SAVED_DETAIL_PREFIX = "liner_playlist_detail_v1:";
+
+interface SavedDetail {
+  detail: LibraryPlaylistDetail;
+  etag?: string;
+}
+
+function readSavedDetail(id: string): SavedDetail | null {
+  try {
+    const raw = localStorage.getItem(`${SAVED_DETAIL_PREFIX}${id}`);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as { userId?: string } & SavedDetail;
+    const userId = sessionUserId();
+    if (!userId || saved.userId !== userId) return null;
+    if (saved.detail?.id !== id || !Array.isArray(saved.detail.tracks)) {
+      return null;
+    }
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function saveDetail(id: string, detail: LibraryPlaylistDetail, etag?: string) {
+  try {
+    const userId = sessionUserId();
+    if (!userId) return;
+    localStorage.setItem(
+      `${SAVED_DETAIL_PREFIX}${id}`,
+      JSON.stringify({ userId, detail, etag }),
+    );
+  } catch {
+    return;
+  }
+}
+
+function forgetSavedDetail(id: string) {
+  try {
+    localStorage.removeItem(`${SAVED_DETAIL_PREFIX}${id}`);
+  } catch {
+    return;
+  }
+}
+
 function hydrateOnce() {
   if (hydrated || typeof window === "undefined") return;
   hydrated = true;
@@ -166,6 +210,7 @@ export function evictPlaylistFromCache(id: string) {
   };
   queryCache.delete(`playlist:detail:${id}`);
   queryCache.delete(`playlist:etag:${id}`);
+  forgetSavedDetail(id);
   saveList();
   emit();
 }
@@ -181,6 +226,10 @@ export function applyPlaylistVisibility(id: string, isPublic: boolean) {
   const detailKey = `playlist:detail:${id}`;
   const detail = queryCache.get<LibraryPlaylistDetail>(detailKey);
   if (detail) queryCache.set(detailKey, { ...detail, isPublic });
+  const savedDetail = readSavedDetail(id);
+  if (savedDetail) {
+    saveDetail(id, { ...savedDetail.detail, isPublic }, savedDetail.etag);
+  }
   saveList();
   emit(view.error);
 }
@@ -326,10 +375,12 @@ export function usePlaylist(id: string | null) {
     ? queryCache.get<LibraryPlaylistDetail>(cacheKey)
     : undefined;
   const [data, setData] = useState<LibraryPlaylistDetail | null>(
-    cached ?? null,
+    () => cached ?? (id ? readSavedDetail(id)?.detail : undefined) ?? null,
   );
   const [error, setError] = useState<unknown>();
-  const [isLoading, setIsLoading] = useState(!cached && Boolean(id));
+  const [isLoading, setIsLoading] = useState(
+    () => data === null && Boolean(id),
+  );
 
   useEffect(() => {
     if (!id || !cacheKey) {
@@ -338,7 +389,9 @@ export function usePlaylist(id: string | null) {
       return;
     }
 
-    const initial = queryCache.get<LibraryPlaylistDetail>(cacheKey);
+    const savedDetail = readSavedDetail(id);
+    const initial =
+      queryCache.get<LibraryPlaylistDetail>(cacheKey) ?? savedDetail?.detail;
     if (initial) {
       setData(initial);
       setIsLoading(false);
@@ -365,8 +418,8 @@ export function usePlaylist(id: string | null) {
 
     const fetchDetail = async (isBackground = false) => {
       if (!isBackground && !queryCache.get(cacheKey)) setIsLoading(true);
-      const etag = queryCache.get(cacheKey)
-        ? queryCache.get<string>(etagKey)
+      const etag = initial
+        ? (queryCache.get<string>(etagKey) ?? savedDetail?.etag)
         : undefined;
       try {
         const response = await api.readUserPlaylist(id, { etag });
@@ -376,6 +429,7 @@ export function usePlaylist(id: string | null) {
 
         const detail = toDetail(response);
         queryCache.set(cacheKey, detail);
+        saveDetail(id, detail, response.etag);
         if (response.etag) queryCache.set(etagKey, response.etag);
         else queryCache.delete(etagKey);
         setData(detail);
@@ -386,6 +440,7 @@ export function usePlaylist(id: string | null) {
           complete = true;
           queryCache.delete(cacheKey);
           queryCache.delete(etagKey);
+          forgetSavedDetail(id);
           setData(null);
         }
         setError(err);

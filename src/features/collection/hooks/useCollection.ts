@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, mediaUrl, toClientTrack } from "@/shared/api";
+import { api, getAuthSession, mediaUrl, toClientTrack } from "@/shared/api";
 import { queryCache } from "@/shared/cache/queryCache";
 import type { Track } from "@/shared/types";
 import { YOUTUBE_THUMBNAIL_HOST } from "@/shared/youtube";
@@ -18,6 +18,46 @@ export interface CollectionPageData {
 }
 
 const COLLECTION_STALE_MS = 5 * 60 * 1000;
+
+const SAVED_COLLECTION_PREFIX = "liner_collection_detail_v1:";
+
+function readSavedCollection(
+  type: string,
+  id: string,
+): CollectionPageData | null {
+  try {
+    const raw = localStorage.getItem(`${SAVED_COLLECTION_PREFIX}${type}:${id}`);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as {
+      userId?: string | null;
+      data?: CollectionPageData;
+    };
+    const userId = getAuthSession()?.user?.id ?? null;
+    if (saved.userId && saved.userId !== userId) return null;
+    if (!saved.data || !Array.isArray(saved.data.tracks)) return null;
+    return saved.data;
+  } catch {
+    return null;
+  }
+}
+
+function saveCollection(
+  type: string,
+  id: string,
+  data: CollectionPageData,
+): void {
+  try {
+    localStorage.setItem(
+      `${SAVED_COLLECTION_PREFIX}${type}:${id}`,
+      JSON.stringify({
+        userId: getAuthSession()?.user?.id ?? null,
+        data,
+      }),
+    );
+  } catch {
+    return;
+  }
+}
 
 async function loadCollection(
   type: string,
@@ -118,9 +158,11 @@ export function useCollection(type: string | null, id: string | null) {
   const cached = cacheKey
     ? queryCache.get<CollectionPageData>(cacheKey)
     : undefined;
-  const [data, setData] = useState<CollectionPageData | null>(cached ?? null);
+  const [data, setData] = useState<CollectionPageData | null>(
+    () => cached ?? (type && id ? readSavedCollection(type, id) : null) ?? null,
+  );
   const [loading, setLoading] = useState<boolean>(
-    !cached && Boolean(type && id),
+    () => data === null && Boolean(type && id),
   );
 
   useEffect(() => {
@@ -130,7 +172,8 @@ export function useCollection(type: string | null, id: string | null) {
       return;
     }
 
-    const initial = queryCache.get<CollectionPageData>(cacheKey);
+    const saved = readSavedCollection(type, id);
+    const initial = queryCache.get<CollectionPageData>(cacheKey) ?? saved;
     if (initial) {
       setData(initial);
       setLoading(false);
@@ -157,15 +200,16 @@ export function useCollection(type: string | null, id: string | null) {
       })
       .then(({ data: result }) => {
         if (active) {
+          saveCollection(type, id, result);
           setData(result);
           setLoading(false);
         }
       })
       .catch(() => {
-        if (active && !queryCache.get(cacheKey)) {
+        if (active && !queryCache.get(cacheKey) && !saved) {
           setData(null);
-          setLoading(false);
         }
+        if (active) setLoading(false);
       });
 
     return () => {
